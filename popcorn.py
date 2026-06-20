@@ -1462,6 +1462,13 @@ class PopcornGame:
         # Menu
         self.menu_sel = 0
         self.type_sel = 0
+        self.mode_sel = 0  # Game mode selection
+
+        # Game modes
+        self.game_mode = "classic"  # classic, blitz, endless, duos, boss_rush
+        self.endless_round = 0
+        self.endless_time = 0
+        self.enemies = []  # for multi-boss modes
 
         # Scores
         self.rounds_won = 0
@@ -1482,13 +1489,14 @@ class PopcornGame:
             self.current_music = self.music.play_loop(self.music.generate_danger_music())
 
     def setup_round(self):
-        """Set up a new round."""
+        """Set up a new round based on game mode."""
         self.kernels = []
         self.projectiles = []
         self.particles = []
         self.shockwaves = []
         self.kill_feed = []
         self._danger_music_active = False
+        self.enemies = []
 
         # Player kernel
         px = self.arena[0] + random.randint(50, self.arena[2] - 50)
@@ -1496,20 +1504,83 @@ class PopcornGame:
         player = Kernel(px, py, "YOU", self.player_type, is_player=True)
         self.kernels.append(player)
 
-        # 20 AI kernels
-        names = random.sample(AI_NAMES, 20)
-        for i in range(20):
-            kx = self.arena[0] + random.randint(50, self.arena[2] - 50)
-            ky = self.arena[1] + random.randint(50, self.arena[3] - 50)
-            kt = random.randint(0, 2)
-            ai = Kernel(kx, ky, names[i], kt)
-            self.kernels.append(ai)
+        if self.game_mode == "classic":
+            # 20 AI + 1 boss per round
+            num_ai = 20
+            names = random.sample(AI_NAMES, num_ai)
+            for i in range(num_ai):
+                kx = self.arena[0] + random.randint(50, self.arena[2] - 50)
+                ky = self.arena[1] + random.randint(50, self.arena[3] - 50)
+                ai = Kernel(kx, ky, names[i], random.randint(0, 2))
+                self.kernels.append(ai)
+            enemy_type = ROUND_ENEMIES[self.round_num % 4]
+            self.enemy = RoundEnemy(enemy_type, self.arena)
+            self.round_timer = ROUND_TIME
 
-        # Round enemy
-        enemy_type = ROUND_ENEMIES[self.round_num]
-        self.enemy = RoundEnemy(enemy_type, self.arena)
+        elif self.game_mode == "blitz":
+            # 20 AI + ALL 4 BOSSES AT ONCE! 2 minute round
+            num_ai = 20
+            names = random.sample(AI_NAMES, num_ai)
+            for i in range(num_ai):
+                kx = self.arena[0] + random.randint(50, self.arena[2] - 50)
+                ky = self.arena[1] + random.randint(50, self.arena[3] - 50)
+                ai = Kernel(kx, ky, names[i], random.randint(0, 2))
+                self.kernels.append(ai)
+            # All 4 enemies!
+            for et in ROUND_ENEMIES:
+                self.enemies.append(RoundEnemy(et, self.arena))
+            self.enemy = self.enemies[0]  # primary for drawing/zones
+            self.round_timer = 2 * 60 * 60  # 2 minutes
 
-        self.round_timer = ROUND_TIME
+        elif self.game_mode == "endless":
+            # 15 AI, 1 boss, gets harder each round
+            num_ai = min(20, 10 + self.endless_round * 2)
+            names = random.sample(AI_NAMES, min(num_ai, 20))
+            for i in range(num_ai):
+                kx = self.arena[0] + random.randint(50, self.arena[2] - 50)
+                ky = self.arena[1] + random.randint(50, self.arena[3] - 50)
+                ai = Kernel(kx, ky, names[i % 20], random.randint(0, 2))
+                # AI gets tougher each round
+                ai.speed += self.endless_round * 0.2
+                self.kernels.append(ai)
+            enemy_type = ROUND_ENEMIES[self.endless_round % 4]
+            self.enemy = RoundEnemy(enemy_type, self.arena)
+            # Boss gets faster each round
+            self.enemy.speed += self.endless_round * 0.3
+            self.enemy.fire_rate = max(15, self.enemy.fire_rate - self.endless_round * 3)
+            self.round_timer = 3 * 60 * 60  # 3 minutes per endless round
+
+        elif self.game_mode == "duos":
+            # 10 AI + 2 bosses, smaller feeling (tighter)
+            num_ai = 10
+            names = random.sample(AI_NAMES, num_ai)
+            for i in range(num_ai):
+                kx = self.arena[0] + random.randint(80, self.arena[2] - 80)
+                ky = self.arena[1] + random.randint(80, self.arena[3] - 80)
+                ai = Kernel(kx, ky, names[i], random.randint(0, 2))
+                self.kernels.append(ai)
+            # 2 bosses
+            idx1 = self.round_num % 4
+            idx2 = (self.round_num + 1) % 4
+            self.enemies = [
+                RoundEnemy(ROUND_ENEMIES[idx1], self.arena),
+                RoundEnemy(ROUND_ENEMIES[idx2], self.arena)
+            ]
+            self.enemy = self.enemies[0]
+            self.round_timer = 4 * 60 * 60  # 4 minutes
+
+        elif self.game_mode == "boss_rush":
+            # Just you vs the boss! No AI kernels. Survive 60 seconds.
+            enemy_type = ROUND_ENEMIES[self.round_num % 4]
+            self.enemy = RoundEnemy(enemy_type, self.arena)
+            # Boss is faster and fires more in boss rush
+            self.enemy.speed *= 1.3
+            self.enemy.fire_rate = max(10, self.enemy.fire_rate - 10)
+            self.round_timer = 60 * 60  # 60 seconds
+            # Give player extra HP in boss rush
+            player.hp = 5
+            player.max_hp = 5
+
         self.countdown = 180  # 3s countdown
         self.state = "playing"
         self.play_music("battle")
@@ -1538,12 +1609,24 @@ class PopcornGame:
                 self.menu_sel = (self.menu_sel + 1) % 3
             elif key in (pygame.K_RETURN, pygame.K_SPACE):
                 if self.menu_sel == 0:
-                    self.state = "type_select"
+                    self.state = "mode_select"
                 elif self.menu_sel == 1:
-                    self.state = "type_select"  # same for now
+                    self.state = "mode_select"  # how to play goes to mode for now
                 elif self.menu_sel == 2:
                     pygame.quit()
                     sys.exit()
+
+        elif self.state == "mode_select":
+            if key == pygame.K_UP:
+                self.mode_sel = (self.mode_sel - 1) % 5
+            elif key == pygame.K_DOWN:
+                self.mode_sel = (self.mode_sel + 1) % 5
+            elif key in (pygame.K_RETURN, pygame.K_SPACE):
+                modes = ["classic", "blitz", "endless", "duos", "boss_rush"]
+                self.game_mode = modes[self.mode_sel]
+                self.state = "type_select"
+            elif key == pygame.K_ESCAPE:
+                self.state = "menu"
 
         elif self.state == "type_select":
             if key == pygame.K_LEFT:
@@ -1555,9 +1638,11 @@ class PopcornGame:
                 self.round_num = 0
                 self.rounds_won = 0
                 self.total_pops = 0
+                self.endless_round = 0
+                self.endless_time = 0
                 self.state = "round_intro"
             elif key == pygame.K_ESCAPE:
-                self.state = "menu"
+                self.state = "mode_select"
 
         elif self.state == "playing":
             if key == pygame.K_SPACE:
@@ -1577,7 +1662,21 @@ class PopcornGame:
             if key in (pygame.K_RETURN, pygame.K_SPACE):
                 if self.state == "round_end":
                     self.round_num += 1
-                    if self.round_num >= 4:
+                    if self.game_mode == "classic" and self.round_num >= 4:
+                        self.state = "victory"
+                        self.play_music("victory")
+                    elif self.game_mode == "blitz":
+                        # Blitz is 1 round only
+                        self.state = "victory"
+                        self.play_music("victory")
+                    elif self.game_mode == "endless":
+                        # Next round immediately
+                        self.endless_round += 1
+                        self.state = "round_intro"
+                    elif self.game_mode == "duos" and self.round_num >= 4:
+                        self.state = "victory"
+                        self.play_music("victory")
+                    elif self.game_mode == "boss_rush" and self.round_num >= 4:
                         self.state = "victory"
                         self.play_music("victory")
                     else:
@@ -1629,31 +1728,33 @@ class PopcornGame:
                 player.y += (dy / dist) * player.speed
                 player.direction = math.atan2(dy, dx)
 
-        # Update all kernels
-        enemy_x = self.enemy.x if self.enemy else 0
-        enemy_y = self.enemy.y if self.enemy else 0
+        # Update all kernels (use nearest enemy for AI flee logic)
+        all_enemies = self.enemies if self.enemies else ([self.enemy] if self.enemy else [])
+        enemy_x = all_enemies[0].x if all_enemies else 0
+        enemy_y = all_enemies[0].y if all_enemies else 0
         for kernel in self.kernels:
             kernel.update(self.arena, self.projectiles, enemy_x, enemy_y, self.kernels)
 
-        # Update enemy
-        if self.enemy:
-            self.enemy.update()
-            if self.enemy.should_fire():
-                new_projs = self.enemy.create_projectiles(self.kernels)
+        # Update enemy/enemies
+        all_enemies = self.enemies if self.enemies else ([self.enemy] if self.enemy else [])
+        for enemy in all_enemies:
+            enemy.update()
+            if enemy.should_fire():
+                new_projs = enemy.create_projectiles(self.kernels)
                 self.projectiles.extend(new_projs)
             # Boss ability!
-            if self.enemy.should_use_ability():
-                ability_projs = self.enemy.use_ability(
+            if enemy.should_use_ability():
+                ability_projs = enemy.use_ability(
                     self.kernels, self.particles, self.shockwaves)
                 self.projectiles.extend(ability_projs)
                 # Show ability name on screen
                 self._ability_announce = {
-                    "text": self.enemy.type.get("ability_name", "ABILITY!"),
+                    "text": enemy.type.get("ability_name", "ABILITY!"),
                     "timer": 90,
-                    "color": self.enemy.type["color"]
+                    "color": enemy.type["color"]
                 }
-            # Apply ongoing zone effects (butter slow, fire burn, magnet pull, salt push)
-            self.enemy.apply_zone_effects(self.kernels)
+            # Apply ongoing zone effects
+            enemy.apply_zone_effects(self.kernels)
 
         # Update projectiles
         for p in self.projectiles[:]:
@@ -1757,15 +1858,25 @@ class PopcornGame:
         alive_kernels = [k for k in self.kernels if k.alive]
         player_alive = player and player.alive
 
-        # Switch to danger music when 5 or fewer kernels remain
-        if len(alive_kernels) <= 5 and not getattr(self, '_danger_music_active', False):
-            self._danger_music_active = True
-            self.play_music("danger")
+        # Switch to danger music when 5 or fewer kernels remain (not in boss_rush)
+        if self.game_mode != "boss_rush":
+            if len(alive_kernels) <= 5 and not getattr(self, '_danger_music_active', False):
+                self._danger_music_active = True
+                self.play_music("danger")
 
         if not player_alive:
             self.state = "game_over"
             self._danger_music_active = False
+            if self.game_mode == "endless":
+                self.endless_time = self.endless_round  # record how far they got
             self.play_music("menu")
+        elif self.game_mode == "boss_rush":
+            # Boss Rush: survive the timer = win!
+            if self.round_timer <= 0:
+                self.rounds_won += 1
+                self.state = "round_end"
+                self._danger_music_active = False
+                self.play_music("victory")
         elif len(alive_kernels) <= 1:
             # Player is last standing!
             self.rounds_won += 1
@@ -1773,7 +1884,7 @@ class PopcornGame:
             self._danger_music_active = False
             self.play_music("victory")
         elif self.round_timer <= 0:
-            # Time's up — whoever has most HP wins
+            # Time's up
             self._danger_music_active = False
             if player_alive:
                 self.rounds_won += 1
@@ -1787,6 +1898,8 @@ class PopcornGame:
     def draw(self):
         if self.state == "menu":
             self.draw_menu()
+        elif self.state == "mode_select":
+            self.draw_mode_select()
         elif self.state == "type_select":
             self.draw_type_select()
         elif self.state == "round_intro":
@@ -1803,10 +1916,14 @@ class PopcornGame:
 
     def _detonate_butter_bomb(self, proj):
         """Butter bomb splashes — creates slippery zone + splash projectiles."""
-        if self.enemy:
-            self.enemy.butter_trails.append({
-                "x": proj.x, "y": proj.y, "radius": 70, "life": 420
-            })
+        # Find a butter enemy to add the trail to
+        zone_enemies = self.enemies if self.enemies else ([self.enemy] if self.enemy else [])
+        for e in zone_enemies:
+            if e.name == "BUTTER":
+                e.butter_trails.append({
+                    "x": proj.x, "y": proj.y, "radius": 70, "life": 420
+                })
+                break
         # Shockwave
         self.shockwaves.append({
             "x": proj.x, "y": proj.y,
@@ -1859,9 +1976,10 @@ class PopcornGame:
                            (self.arena[0] + self.arena[2] + sx, gy + sy), 1)
 
         # === DRAW BOSS ABILITY ZONES ===
-        if self.enemy:
+        zone_enemies = self.enemies if self.enemies else ([self.enemy] if self.enemy else [])
+        for zone_enemy in zone_enemies:
             # Butter slippery zones (yellow puddles)
-            for bt in self.enemy.butter_trails:
+            for bt in zone_enemy.butter_trails:
                 r = int(bt["radius"])
                 zone_surf = pygame.Surface((r*2+4, r*2+4), pygame.SRCALPHA)
                 alpha = min(60, bt["life"] // 3)
@@ -1879,17 +1997,14 @@ class PopcornGame:
                                                 int(bt["y"]) + sy - 6))
 
             # Salt rings (closing crystal circles)
-            for sr in self.enemy.salt_rings:
+            for sr in zone_enemy.salt_rings:
                 r = int(sr["radius"])
                 ring_alpha = min(180, sr["life"])
                 ring_surf = pygame.Surface((r*2+8, r*2+8), pygame.SRCALPHA)
-                # Ring of salt crystals
                 pygame.draw.circle(ring_surf, (230, 230, 255, ring_alpha), (r+4, r+4), r, 4)
-                # Inner danger fill
                 inner_alpha = max(0, min(40, 60 - sr["radius"] // 2))
                 pygame.draw.circle(ring_surf, (255, 200, 200, inner_alpha), (r+4, r+4), r)
                 self.screen.blit(ring_surf, (int(sr["x"]) + sx - r - 4, int(sr["y"]) + sy - r - 4))
-                # Crystal sparkles on ring
                 for i in range(8):
                     a = i * math.pi / 4 + self.frame * 0.02
                     cx = int(sr["x"]) + sx + int(math.cos(a) * r)
@@ -1897,46 +2012,41 @@ class PopcornGame:
                     pygame.draw.rect(self.screen, (240, 240, 255), (cx-2, cy-2, 4, 4))
 
             # Fire trail (burning patches on ground)
-            for ft in self.enemy.fire_trail:
+            for ft in zone_enemy.fire_trail:
                 r = int(ft["radius"])
                 fire_alpha = min(80, ft["life"] // 2)
                 fire_surf = pygame.Surface((r*2+4, r*2+4), pygame.SRCALPHA)
                 pygame.draw.circle(fire_surf, (255, 60, 0, fire_alpha), (r+2, r+2), r)
                 pygame.draw.circle(fire_surf, (255, 150, 0, fire_alpha//2), (r+2, r+2), r - 5)
                 self.screen.blit(fire_surf, (int(ft["x"]) + sx - r - 2, int(ft["y"]) + sy - r - 2))
-                # Small flickering flames
                 if ft["life"] > 30:
                     for i in range(3):
                         fx = int(ft["x"]) + sx + random.randint(-r//2, r//2)
                         fy = int(ft["y"]) + sy + random.randint(-r//2, r//2)
                         pygame.draw.circle(self.screen, (255, 200, 50), (fx, fy), 2)
 
-            # Microwave magnetize effect (pull lines toward microwave)
-            if self.enemy.magnetize_active:
+            # Microwave magnetize effect
+            if zone_enemy.magnetize_active:
                 for kernel in self.kernels:
                     if kernel.alive:
-                        # Draw pull line from kernel to microwave
                         kx, ky = int(kernel.x) + sx, int(kernel.y) + sy
-                        ex, ey = int(self.enemy.x) + sx, int(self.enemy.y) + sy
-                        # Dashed line
+                        ex, ey = int(zone_enemy.x) + sx, int(zone_enemy.y) + sy
                         pulse = (self.frame % 10) / 10.0
-                        line_color = (100, 255, 100)
                         for t in range(5):
                             t_frac = (t + pulse) / 5.0
                             lx = int(kx + (ex - kx) * t_frac)
                             ly = int(ky + (ey - ky) * t_frac)
-                            pygame.draw.circle(self.screen, line_color, (lx, ly), 2)
+                            pygame.draw.circle(self.screen, (100, 255, 100), (lx, ly), 2)
 
-            # Nuke charge-up visual (fire boss glowing)
-            if self.enemy.nuke_charge > 0:
-                charge_pct = 1.0 - (self.enemy.nuke_charge / 60.0)
+            # Nuke charge-up visual
+            if zone_enemy.nuke_charge > 0:
+                charge_pct = 1.0 - (zone_enemy.nuke_charge / 60.0)
                 charge_r = int(30 + charge_pct * 50)
                 charge_surf = pygame.Surface((charge_r*2+4, charge_r*2+4), pygame.SRCALPHA)
                 charge_alpha = int(100 * charge_pct)
                 pygame.draw.circle(charge_surf, (255, 50, 0, charge_alpha), (charge_r+2, charge_r+2), charge_r)
-                self.screen.blit(charge_surf, (int(self.enemy.x) + sx - charge_r - 2,
-                                              int(self.enemy.y) + sy - charge_r - 2))
-                # Warning text
+                self.screen.blit(charge_surf, (int(zone_enemy.x) + sx - charge_r - 2,
+                                              int(zone_enemy.y) + sy - charge_r - 2))
                 font = pygame.font.Font(None, 24)
                 warn = font.render("CHARGING INFERNO!", True, (255, 80, 30))
                 self.screen.blit(warn, (int(self.enemy.x) + sx - warn.get_width()//2,
@@ -1974,9 +2084,10 @@ class PopcornGame:
         for kernel in sorted(self.kernels, key=lambda k: (k.alive, k.is_player)):
             kernel.draw(self.screen, self.frame)
 
-        # Draw enemy
-        if self.enemy:
-            self.enemy.draw(self.screen, self.frame)
+        # Draw enemies (all of them for multi-boss modes)
+        draw_enemies = self.enemies if self.enemies else ([self.enemy] if self.enemy else [])
+        for enemy in draw_enemies:
+            enemy.draw(self.screen, self.frame)
 
         # HUD
         self.draw_hud()
@@ -2047,8 +2158,17 @@ class PopcornGame:
         hud_bg.fill((0, 0, 0, 150))
         self.screen.blit(hud_bg, (0, 0))
 
-        # Round info
-        round_text = self.font_med.render(f"ROUND {self.round_num + 1}/4", True, (255, 200, 100))
+        # Round info (mode-aware)
+        if self.game_mode == "endless":
+            round_text = self.font_med.render(f"ENDLESS Wave {self.endless_round + 1}", True, (100, 255, 100))
+        elif self.game_mode == "blitz":
+            round_text = self.font_med.render("BLITZ!", True, (255, 80, 80))
+        elif self.game_mode == "boss_rush":
+            round_text = self.font_med.render(f"BOSS RUSH {self.round_num + 1}/4", True, (255, 150, 50))
+        elif self.game_mode == "duos":
+            round_text = self.font_med.render(f"DUOS {self.round_num + 1}/4", True, (150, 150, 255))
+        else:
+            round_text = self.font_med.render(f"ROUND {self.round_num + 1}/4", True, (255, 200, 100))
         self.screen.blit(round_text, (10, 10))
 
         # Enemy name
@@ -2066,7 +2186,8 @@ class PopcornGame:
 
         # Alive count
         alive = sum(1 for k in self.kernels if k.alive)
-        alive_text = self.font_small.render(f"Alive: {alive}/21", True, (200, 200, 200))
+        total = len(self.kernels)
+        alive_text = self.font_small.render(f"Alive: {alive}/{total}", True, (200, 200, 200))
         self.screen.blit(alive_text, (WIDTH - alive_text.get_width() - 10, 5))
 
         # Player HP
@@ -2143,7 +2264,56 @@ class PopcornGame:
         hint = self.font_tiny.render("Arrow Keys + ENTER", True, (100, 100, 100))
         self.screen.blit(hint, (WIDTH//2 - hint.get_width()//2, HEIGHT - 30))
 
-    def draw_type_select(self):
+    def draw_mode_select(self):
+        self.screen.fill((20, 15, 10))
+        title = self.font_large.render("CHOOSE MODE!", True, (255, 230, 100))
+        self.screen.blit(title, (WIDTH//2 - title.get_width()//2, 30))
+
+        modes = [
+            {"name": "CLASSIC", "icon": "🏆", "desc": "4 rounds, 1 boss each. Last kernel wins!",
+             "color": (255, 220, 100), "detail": "20 AI • 5 min rounds"},
+            {"name": "BLITZ", "icon": "⚡", "desc": "ALL 4 BOSSES AT ONCE! Total chaos!",
+             "color": (255, 80, 80), "detail": "20 AI • 2 min • 4 bosses"},
+            {"name": "ENDLESS", "icon": "∞", "desc": "Survive as long as you can! Gets harder each round.",
+             "color": (100, 255, 100), "detail": "Growing difficulty • 3 min rounds"},
+            {"name": "DUOS", "icon": "👥", "desc": "Smaller arena, 2 bosses at a time!",
+             "color": (150, 150, 255), "detail": "10 AI • 2 bosses • 4 rounds"},
+            {"name": "BOSS RUSH", "icon": "💀", "desc": "Just YOU vs each boss. No AI help. Survive 60s!",
+             "color": (255, 150, 50), "detail": "Solo • 5 HP • 60s per boss"},
+        ]
+
+        for i, mode in enumerate(modes):
+            y_pos = 120 + i * 120
+            is_selected = (i == self.mode_sel)
+
+            # Selection box
+            if is_selected:
+                box_surf = pygame.Surface((700, 100), pygame.SRCALPHA)
+                box_surf.fill((*mode["color"][:3], 25))
+                pygame.draw.rect(box_surf, mode["color"], (0, 0, 700, 100), 3, 8)
+                self.screen.blit(box_surf, (WIDTH//2 - 350, y_pos - 10))
+                prefix = ">> "
+            else:
+                prefix = "   "
+
+            # Mode name
+            name_color = mode["color"] if is_selected else (150, 150, 150)
+            name_text = self.font_med.render(prefix + mode["name"], True, name_color)
+            self.screen.blit(name_text, (WIDTH//2 - 320, y_pos))
+
+            # Description
+            desc_color = (220, 220, 220) if is_selected else (120, 120, 120)
+            desc_text = self.font_small.render(mode["desc"], True, desc_color)
+            self.screen.blit(desc_text, (WIDTH//2 - 320, y_pos + 35))
+
+            # Detail
+            detail_color = mode["color"] if is_selected else (100, 100, 100)
+            detail_text = self.font_tiny.render(mode["detail"], True, detail_color)
+            self.screen.blit(detail_text, (WIDTH//2 - 320, y_pos + 60))
+
+        # Controls hint
+        hint = self.font_tiny.render("UP/DOWN to select • ENTER to confirm • ESC to go back", True, (100, 100, 100))
+        self.screen.blit(hint, (WIDTH//2 - hint.get_width()//2, HEIGHT - 30))
         self.screen.fill((20, 15, 10))
         title = self.font_large.render("CHOOSE YOUR KERNEL!", True, (255, 230, 100))
         self.screen.blit(title, (WIDTH//2 - title.get_width()//2, 40))
@@ -2195,28 +2365,64 @@ class PopcornGame:
     def draw_round_intro(self):
         self.screen.fill((20, 15, 10))
 
-        enemy = ROUND_ENEMIES[self.round_num]
-
-        round_text = self.font_large.render(f"ROUND {self.round_num + 1}", True, (255, 200, 100))
-        self.screen.blit(round_text, (WIDTH//2 - round_text.get_width()//2, 100))
-
-        # Enemy preview
-        enemy_name = self.font_med.render(f"vs {enemy['name']}", True, enemy["color"])
-        self.screen.blit(enemy_name, (WIDTH//2 - enemy_name.get_width()//2, 200))
-
-        desc = self.font_small.render(enemy["desc"], True, (200, 200, 200))
-        self.screen.blit(desc, (WIDTH//2 - desc.get_width()//2, 260))
-
-        # Enemy icon (big)
-        pygame.draw.circle(self.screen, enemy["color"], (WIDTH//2, 370), 50)
-        pygame.draw.circle(self.screen, (255, 0, 0), (WIDTH//2 - 12, 365), 8)
-        pygame.draw.circle(self.screen, (255, 0, 0), (WIDTH//2 + 12, 365), 8)
-        pygame.draw.circle(self.screen, (200, 0, 0), (WIDTH//2 - 12, 365), 4)
-        pygame.draw.circle(self.screen, (200, 0, 0), (WIDTH//2 + 12, 365), 4)
-
-        # Stats
-        stats = self.font_tiny.render(f"Speed: {'*' * int(enemy['speed'])}  |  Fire Rate: {'*' * (6 - enemy['fire_rate']//20)}  |  21 kernels enter", True, (150, 150, 150))
-        self.screen.blit(stats, (WIDTH//2 - stats.get_width()//2, 450))
+        # Mode-specific header
+        if self.game_mode == "blitz":
+            round_text = self.font_large.render("BLITZ MODE!", True, (255, 80, 80))
+            self.screen.blit(round_text, (WIDTH//2 - round_text.get_width()//2, 80))
+            sub = self.font_med.render("ALL 4 BOSSES AT ONCE!", True, (255, 150, 50))
+            self.screen.blit(sub, (WIDTH//2 - sub.get_width()//2, 160))
+            # Show all enemy icons
+            for i, et in enumerate(ROUND_ENEMIES):
+                x = WIDTH//2 - 120 + i * 80
+                pygame.draw.circle(self.screen, et["color"], (x, 300), 35)
+                name = self.font_tiny.render(et["name"], True, et["color"])
+                self.screen.blit(name, (x - name.get_width()//2, 345))
+            stats = self.font_tiny.render("20 AI kernels • 2 minutes • TOTAL CHAOS", True, (200, 200, 200))
+            self.screen.blit(stats, (WIDTH//2 - stats.get_width()//2, 420))
+        elif self.game_mode == "endless":
+            round_text = self.font_large.render(f"ENDLESS - WAVE {self.endless_round + 1}", True, (100, 255, 100))
+            self.screen.blit(round_text, (WIDTH//2 - round_text.get_width()//2, 80))
+            enemy = ROUND_ENEMIES[self.endless_round % 4]
+            enemy_name = self.font_med.render(f"vs {enemy['name']}", True, enemy["color"])
+            self.screen.blit(enemy_name, (WIDTH//2 - enemy_name.get_width()//2, 180))
+            pygame.draw.circle(self.screen, enemy["color"], (WIDTH//2, 300), 50)
+            diff = self.font_small.render(f"Difficulty: {'★' * min(5, self.endless_round + 1)}", True, (255, 200, 50))
+            self.screen.blit(diff, (WIDTH//2 - diff.get_width()//2, 380))
+            info = self.font_tiny.render(f"{min(20, 10 + self.endless_round * 2)} AI • 3 min • Boss speed +{int(self.endless_round * 30)}%", True, (150, 150, 150))
+            self.screen.blit(info, (WIDTH//2 - info.get_width()//2, 420))
+        elif self.game_mode == "boss_rush":
+            round_text = self.font_large.render(f"BOSS RUSH {self.round_num + 1}/4", True, (255, 150, 50))
+            self.screen.blit(round_text, (WIDTH//2 - round_text.get_width()//2, 80))
+            enemy = ROUND_ENEMIES[self.round_num % 4]
+            enemy_name = self.font_med.render(f"1v1 vs {enemy['name']}", True, enemy["color"])
+            self.screen.blit(enemy_name, (WIDTH//2 - enemy_name.get_width()//2, 180))
+            pygame.draw.circle(self.screen, enemy["color"], (WIDTH//2, 300), 50)
+            info = self.font_tiny.render("SOLO • 5 HP • Survive 60 seconds!", True, (255, 100, 100))
+            self.screen.blit(info, (WIDTH//2 - info.get_width()//2, 400))
+        elif self.game_mode == "duos":
+            round_text = self.font_large.render(f"DUOS - ROUND {self.round_num + 1}", True, (150, 150, 255))
+            self.screen.blit(round_text, (WIDTH//2 - round_text.get_width()//2, 80))
+            idx1 = self.round_num % 4
+            idx2 = (self.round_num + 1) % 4
+            e1, e2 = ROUND_ENEMIES[idx1], ROUND_ENEMIES[idx2]
+            vs_text = self.font_med.render(f"vs {e1['name']} & {e2['name']}", True, (200, 200, 255))
+            self.screen.blit(vs_text, (WIDTH//2 - vs_text.get_width()//2, 180))
+            pygame.draw.circle(self.screen, e1["color"], (WIDTH//2 - 80, 300), 40)
+            pygame.draw.circle(self.screen, e2["color"], (WIDTH//2 + 80, 300), 40)
+            info = self.font_tiny.render("10 AI • 2 bosses • 4 min", True, (150, 150, 150))
+            self.screen.blit(info, (WIDTH//2 - info.get_width()//2, 400))
+        else:
+            # Classic
+            enemy = ROUND_ENEMIES[self.round_num % 4]
+            round_text = self.font_large.render(f"ROUND {self.round_num + 1}", True, (255, 200, 100))
+            self.screen.blit(round_text, (WIDTH//2 - round_text.get_width()//2, 100))
+            enemy_name = self.font_med.render(f"vs {enemy['name']}", True, enemy["color"])
+            self.screen.blit(enemy_name, (WIDTH//2 - enemy_name.get_width()//2, 200))
+            desc = self.font_small.render(enemy["desc"], True, (200, 200, 200))
+            self.screen.blit(desc, (WIDTH//2 - desc.get_width()//2, 260))
+            pygame.draw.circle(self.screen, enemy["color"], (WIDTH//2, 370), 50)
+            stats = self.font_tiny.render(f"20 AI kernels • 5 min • {enemy['name']} wants you POPPED!", True, (150, 150, 150))
+            self.screen.blit(stats, (WIDTH//2 - stats.get_width()//2, 450))
 
         hint = self.font_small.render("Press ENTER to begin!", True, (255, 255, 100))
         self.screen.blit(hint, (WIDTH//2 - hint.get_width()//2, HEIGHT - 60))
@@ -2231,21 +2437,52 @@ class PopcornGame:
         alive = sum(1 for k in self.kernels if k.alive)
         popped = 21 - alive
 
-        stats = [
-            f"You survived Round {self.round_num + 1}!",
-            f"Kernels popped: {popped}/21",
-            f"Your HP remaining: {player.hp if player else 0}/{3}",
-            f"Rounds won: {self.rounds_won}/4",
-        ]
+        stats = []
+        total_kernels = len(self.kernels)
+        alive = sum(1 for k in self.kernels if k.alive)
+        popped = total_kernels - alive
+        max_hp = 5 if self.game_mode == "boss_rush" else 3
+
+        if self.game_mode == "endless":
+            stats = [
+                f"Wave {self.endless_round + 1} complete!",
+                f"Kernels popped: {popped}/{total_kernels}",
+                f"Your HP remaining: {player.hp if player else 0}/{max_hp}",
+                f"Waves survived: {self.endless_round + 1}",
+            ]
+        elif self.game_mode == "boss_rush":
+            stats = [
+                f"You survived {ROUND_ENEMIES[self.round_num % 4]['name']}!",
+                f"Your HP remaining: {player.hp if player else 0}/{max_hp}",
+                f"Bosses beaten: {self.rounds_won}/4",
+            ]
+        elif self.game_mode == "blitz":
+            stats = [
+                "You survived the BLITZ!",
+                f"Kernels popped: {popped}/{total_kernels}",
+                f"Your HP remaining: {player.hp if player else 0}/{max_hp}",
+            ]
+        else:
+            stats = [
+                f"You survived Round {self.round_num + 1}!",
+                f"Kernels popped: {popped}/{total_kernels}",
+                f"Your HP remaining: {player.hp if player else 0}/{max_hp}",
+                f"Rounds won: {self.rounds_won}/4",
+            ]
         for i, s in enumerate(stats):
             color = (200, 255, 200) if i == 0 else (200, 200, 200)
             st = self.font_med.render(s, True, color)
             self.screen.blit(st, (WIDTH//2 - st.get_width()//2, 220 + i * 50))
 
-        if self.round_num + 1 >= 4:
+        # Hint
+        if self.game_mode == "endless":
+            hint = self.font_small.render("Press ENTER for next wave!", True, (255, 255, 100))
+        elif self.game_mode == "blitz":
+            hint = self.font_small.render("Press ENTER for VICTORY!", True, (255, 255, 100))
+        elif self.round_num + 1 >= 4:
             hint = self.font_small.render("Press ENTER for FINAL RESULTS!", True, (255, 255, 100))
         else:
-            next_enemy = ROUND_ENEMIES[self.round_num + 1]["name"]
+            next_enemy = ROUND_ENEMIES[(self.round_num + 1) % 4]["name"]
             hint = self.font_small.render(f"Press ENTER for Round {self.round_num + 2} vs {next_enemy}!", True, (255, 255, 100))
         self.screen.blit(hint, (WIDTH//2 - hint.get_width()//2, HEIGHT - 60))
 
@@ -2257,11 +2494,19 @@ class PopcornGame:
         text = self.font_large.render("YOU GOT POPPED!", True, (255, 80, 80))
         self.screen.blit(text, (WIDTH//2 - text.get_width()//2, HEIGHT//2 - 80))
 
-        enemy_name = ROUND_ENEMIES[self.round_num]["name"]
-        reason = self.font_med.render(f"{enemy_name} got you in Round {self.round_num + 1}!", True, (255, 200, 100))
+        enemy_name = ROUND_ENEMIES[self.round_num % 4]["name"]
+        if self.game_mode == "endless":
+            reason = self.font_med.render(f"{enemy_name} got you in Wave {self.endless_round + 1}!", True, (255, 200, 100))
+        elif self.game_mode == "boss_rush":
+            reason = self.font_med.render(f"{enemy_name} popped you! 1v1 is TOUGH!", True, (255, 200, 100))
+        else:
+            reason = self.font_med.render(f"{enemy_name} got you in Round {self.round_num + 1}!", True, (255, 200, 100))
         self.screen.blit(reason, (WIDTH//2 - reason.get_width()//2, HEIGHT//2 - 10))
 
-        stats = self.font_small.render(f"Rounds survived: {self.round_num}  |  Total pops seen: {self.total_pops}", True, (200, 200, 200))
+        if self.game_mode == "endless":
+            stats = self.font_small.render(f"Waves survived: {self.endless_round}  |  Total pops seen: {self.total_pops}", True, (200, 200, 200))
+        else:
+            stats = self.font_small.render(f"Rounds survived: {self.rounds_won}  |  Total pops seen: {self.total_pops}", True, (200, 200, 200))
         self.screen.blit(stats, (WIDTH//2 - stats.get_width()//2, HEIGHT//2 + 40))
 
         hint = self.font_small.render("Press ENTER to return to menu", True, (200, 200, 200))
