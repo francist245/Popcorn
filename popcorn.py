@@ -1,0 +1,1722 @@
+"""
+POPCORN - Battle Royale Kernel Arena!
+By Toby | Built with Pygame
+21 kernels enter... only 1 survives!
+Dodge butter, salt, fire and microwaves!
+"""
+
+import pygame
+import random
+import math
+import sys
+import time
+
+pygame.init()
+pygame.mixer.init(frequency=44100, size=-16, channels=2, buffer=512)
+
+# ============================================================
+# CONSTANTS
+# ============================================================
+WIDTH, HEIGHT = 1100, 800
+FPS = 60
+ROUND_TIME = 5 * 60 * 60  # 5 minutes in frames
+
+# Colors
+COL_BG = (30, 20, 15)
+COL_ARENA = (60, 45, 30)
+COL_BORDER = (100, 70, 40)
+
+# Kernel types with abilities
+KERNEL_TYPES = [
+    {"name": "SHIELD", "color": (80, 160, 255), "desc": "Bubble shield blocks one hit!",
+     "cooldown": 480, "icon_color": (100, 180, 255)},
+    {"name": "HEAL", "color": (80, 220, 80), "desc": "Eat a projectile to heal!",
+     "cooldown": 360, "icon_color": (100, 255, 100)},
+    {"name": "DASH", "color": (255, 180, 50), "desc": "Lightning-fast dodge burst!",
+     "cooldown": 300, "icon_color": (255, 200, 80)},
+]
+
+# Round enemies (unkillable!)
+ROUND_ENEMIES = [
+    {"name": "BUTTER", "color": (255, 220, 80), "desc": "Slippery and deadly!",
+     "speed": 2.2, "fire_rate": 70, "proj_speed": 4.5, "proj_color": (255, 230, 100),
+     "size": 30, "proj_size": 8},
+    {"name": "SALT", "color": (230, 230, 240), "desc": "Showers you with crystals!",
+     "speed": 3.0, "fire_rate": 25, "proj_speed": 5.5, "proj_color": (240, 240, 255),
+     "size": 25, "proj_size": 5},
+    {"name": "FIRE", "color": (255, 80, 20), "desc": "Burns everything in its path!",
+     "speed": 2.8, "fire_rate": 40, "proj_speed": 6.0, "proj_color": (255, 120, 30),
+     "size": 35, "proj_size": 10},
+    {"name": "MICROWAVE", "color": (150, 255, 150), "desc": "Radiation waves everywhere!",
+     "speed": 1.5, "fire_rate": 90, "proj_speed": 3.0, "proj_color": (100, 255, 100),
+     "size": 45, "proj_size": 15},
+]
+
+AI_NAMES = [
+    "Kernel Keith", "Poppy", "Corny", "Butterbean", "Crispy",
+    "Salty Sam", "Hot Shot", "Puff", "Crackle", "Snap",
+    "Kernel Panic", "Goldie", "Sunny", "Blaze", "Frosty",
+    "Smokey", "Sparky", "Nugget", "Biscuit", "Crunchy",
+]
+
+
+# ============================================================
+# MUSIC GENERATOR - INTENSE BATTLE MUSIC!
+# ============================================================
+class MusicGenerator:
+    def __init__(self):
+        self.sample_rate = 44100
+
+    def generate_wave(self, freq, duration, volume=0.2, wave_type="square"):
+        num_samples = int(self.sample_rate * duration)
+        buf = bytearray(num_samples * 4)
+        period = self.sample_rate / freq if freq > 0 else self.sample_rate
+        for i in range(num_samples):
+            if wave_type == "square":
+                val = int(32767 * volume) if (i % int(period)) < (period / 2) else int(-32767 * volume)
+            elif wave_type == "saw":
+                val = int(32767 * volume * (2 * (i % int(period)) / period - 1))
+            else:
+                val = int(32767 * volume * math.sin(2 * math.pi * freq * i / self.sample_rate))
+            lo = val & 0xFF
+            hi = (val >> 8) & 0xFF
+            buf[i*4] = lo
+            buf[i*4+1] = hi
+            buf[i*4+2] = lo
+            buf[i*4+3] = hi
+        return pygame.mixer.Sound(buffer=bytes(buf))
+
+    def generate_battle_music(self):
+        """Intense battle music — fast, aggressive!"""
+        bpm = 180
+        beat = 60.0 / bpm
+        sounds = []
+
+        # Aggressive melody
+        melody = [
+            (220, 0.5), (277, 0.5), (330, 0.5), (440, 0.5),
+            (392, 0.25), (330, 0.25), (277, 0.5), (220, 0.5),
+            (330, 0.5), (392, 0.5), (440, 1.0),
+            (523, 0.5), (440, 0.5), (392, 0.5), (330, 0.5),
+            (277, 0.25), (220, 0.25), (277, 0.5), (330, 1.0),
+        ]
+        for freq, dur in melody:
+            sounds.append(self.generate_wave(freq, dur * beat, 0.18, "square"))
+
+        # Driving bass
+        bass = [
+            (110, 0.5), (110, 0.5), (138, 0.5), (110, 0.5),
+            (82, 0.5), (82, 0.5), (110, 0.5), (138, 0.5),
+            (110, 1.0), (82, 0.5), (110, 0.5),
+            (138, 0.5), (110, 0.5), (82, 1.0),
+        ]
+        for freq, dur in bass:
+            sounds.append(self.generate_wave(freq, dur * beat, 0.22, "saw"))
+
+        # Fast percussion
+        for _ in range(32):
+            sounds.append(self.generate_wave(random.randint(100, 300), beat * 0.25, 0.15, "square"))
+
+        total_samples = sum(s.get_length() * self.sample_rate for s in sounds)
+        duration = sum(s.get_length() for s in sounds) / 3  # overlap layers
+        buf = bytearray(int(duration * self.sample_rate * 4))
+        offset = 0
+        for s in sounds:
+            raw = s.get_raw()
+            end = min(offset + len(raw), len(buf))
+            for j in range(offset, end):
+                buf[j] = min(255, buf[j] + raw[j - offset] // 3)
+            offset += len(raw) // 3
+
+        return pygame.mixer.Sound(buffer=bytes(buf[:len(buf)]))
+
+    def generate_menu_music(self):
+        bpm = 100
+        beat = 60.0 / bpm
+        notes = [(262, 1), (330, 1), (392, 1), (523, 2), (392, 1), (330, 1), (262, 2)]
+        sounds = []
+        for freq, dur in notes:
+            sounds.append(self.generate_wave(freq, dur * beat, 0.12, "sine"))
+        total = int(sum(s.get_length() for s in sounds) * self.sample_rate * 4)
+        buf = bytearray(total)
+        offset = 0
+        for s in sounds:
+            raw = s.get_raw()
+            for j in range(min(len(raw), len(buf) - offset)):
+                buf[offset + j] = raw[j]
+            offset += len(raw)
+        return pygame.mixer.Sound(buffer=bytes(buf))
+
+    def generate_victory_music(self):
+        bpm = 140
+        beat = 60.0 / bpm
+        notes = [(523, 0.5), (659, 0.5), (784, 0.5), (1047, 1.5)]
+        sounds = []
+        for freq, dur in notes:
+            sounds.append(self.generate_wave(freq, dur * beat, 0.15, "square"))
+        total = int(sum(s.get_length() for s in sounds) * self.sample_rate * 4)
+        buf = bytearray(total)
+        offset = 0
+        for s in sounds:
+            raw = s.get_raw()
+            for j in range(min(len(raw), len(buf) - offset)):
+                buf[offset + j] = raw[j]
+            offset += len(raw)
+        return pygame.mixer.Sound(buffer=bytes(buf))
+
+    def play_loop(self, sound):
+        channel = sound.play(loops=-1)
+        return sound
+
+    def play_once(self, sound):
+        sound.play()
+        return sound
+
+
+# ============================================================
+# PROJECTILE
+# ============================================================
+class Projectile:
+    def __init__(self, x, y, dx, dy, speed, color, size, from_enemy_type=""):
+        self.x = x
+        self.y = y
+        self.dx = dx
+        self.dy = dy
+        self.speed = speed
+        self.color = color
+        self.size = size
+        self.from_enemy_type = from_enemy_type
+        self.life = 600  # 10 seconds max
+        self.trail = []
+
+    def update(self):
+        self.trail.append((self.x, self.y))
+        if len(self.trail) > 8:
+            self.trail.pop(0)
+        self.x += self.dx * self.speed
+        self.y += self.dy * self.speed
+        self.life -= 1
+
+    def draw(self, surface):
+        # Trail with sparkles
+        for i, (tx, ty) in enumerate(self.trail):
+            alpha = (i + 1) / len(self.trail)
+            r = max(1, int(self.size * alpha * 0.7))
+            trail_color = tuple(min(255, int(c * alpha * 0.6)) for c in self.color)
+            pygame.draw.circle(surface, trail_color, (int(tx), int(ty)), r)
+            # Tiny sparkle dots along trail
+            if i % 2 == 0:
+                spark_off_x = random.randint(-3, 3)
+                spark_off_y = random.randint(-3, 3)
+                pygame.draw.circle(surface, (255, 255, 220), (int(tx) + spark_off_x, int(ty) + spark_off_y), 1)
+
+        # Outer glow (pulsating)
+        pulse = abs(math.sin(self.life * 0.15)) * 0.4 + 0.6
+        glow_r = int(self.size * 2 * pulse)
+        glow_surf = pygame.Surface((glow_r*2+4, glow_r*2+4), pygame.SRCALPHA)
+        glow_alpha = int(40 * pulse)
+        pygame.draw.circle(glow_surf, (*self.color[:3], glow_alpha), (glow_r+2, glow_r+2), glow_r)
+        surface.blit(glow_surf, (int(self.x) - glow_r - 2, int(self.y) - glow_r - 2))
+
+        # Main projectile
+        pygame.draw.circle(surface, self.color, (int(self.x), int(self.y)), self.size)
+        # Inner bright core
+        core_color = tuple(min(255, c + 80) for c in self.color)
+        pygame.draw.circle(surface, core_color, (int(self.x), int(self.y)), max(1, self.size - 2))
+        # White hot center
+        pygame.draw.circle(surface, (255, 255, 255), (int(self.x), int(self.y)), max(1, self.size - 3))
+
+
+# ============================================================
+# KERNEL (Player or AI)
+# ============================================================
+class Kernel:
+    def __init__(self, x, y, name, kernel_type, is_player=False):
+        self.x = x
+        self.y = y
+        self.name = name
+        self.kernel_type = kernel_type  # 0=Shield, 1=Heal, 2=Dash
+        self.is_player = is_player
+        self.alive = True
+        self.hp = 3  # 3 hits to pop
+        self.max_hp = 3
+        self.speed = 3.0 if is_player else 2.0 + random.random() * 1.0
+        self.size = 14
+        self.direction = random.random() * math.pi * 2
+        self.anim_frame = 0
+        self.pop_frame = 0  # for death animation
+        self.popping = False
+
+        # Ability state
+        self.ability_cooldown = 0
+        self.ability_active = False
+        self.ability_timer = 0
+
+        # Shield specific
+        self.shield_active = False
+        self.shield_hp = 0
+        self.shield_pop_frame = 0  # shield break animation
+
+        # Heal specific
+        self.heal_absorb = False
+        self.heal_particles = []  # rising + symbols
+
+        # Dash specific
+        self.dashing = False
+        self.dash_timer = 0
+        self.dash_dx = 0
+        self.dash_dy = 0
+        self.dash_trail = []
+
+        # Hit flash (white flash on damage)
+        self.hit_flash = 0
+        self.flinch_dx = 0
+        self.flinch_dy = 0
+        self.flinch_timer = 0
+
+        # Movement tracking for squash-and-stretch
+        self.prev_x = x
+        self.prev_y = y
+        self.move_speed_sq = 0
+
+        # AI behavior
+        self.ai_target_x = x
+        self.ai_target_y = y
+        self.ai_dodge_timer = 0
+        self.ai_ability_chance = 0.008
+
+        # Color based on type
+        self.base_color = KERNEL_TYPES[kernel_type]["color"] if not is_player else None
+        if is_player:
+            self.base_color = KERNEL_TYPES[kernel_type]["color"]
+
+        # Unique tint for AI
+        if not is_player:
+            tint = random.randint(-30, 30)
+            r = max(0, min(255, self.base_color[0] + tint))
+            g = max(0, min(255, self.base_color[1] + tint))
+            b = max(0, min(255, self.base_color[2] + tint))
+            self.base_color = (r, g, b)
+
+    def use_ability(self):
+        if self.ability_cooldown > 0 or not self.alive:
+            return False
+        kt = KERNEL_TYPES[self.kernel_type]
+        self.ability_cooldown = kt["cooldown"]
+
+        if self.kernel_type == 0:  # Shield
+            self.shield_active = True
+            self.shield_hp = 1
+            self.ability_timer = 300  # 5 seconds
+        elif self.kernel_type == 1:  # Heal
+            self.heal_absorb = True
+            self.ability_timer = 180  # 3 seconds
+        elif self.kernel_type == 2:  # Dash
+            self.dashing = True
+            self.dash_timer = 15  # quick burst
+            self.dash_dx = math.cos(self.direction)
+            self.dash_dy = math.sin(self.direction)
+        return True
+
+    def take_hit(self, proj_dx=0, proj_dy=0):
+        if self.dashing:
+            return False  # invulnerable during dash
+
+        if self.shield_active and self.shield_hp > 0:
+            self.shield_hp -= 1
+            if self.shield_hp <= 0:
+                self.shield_active = False
+                self.shield_pop_frame = 15  # Shield break effect!
+            return False  # blocked!
+
+        if self.heal_absorb:
+            self.hp = min(self.max_hp, self.hp + 1)
+            self.heal_absorb = False
+            # Green heal burst
+            for i in range(5):
+                self.heal_particles.append({
+                    "x": self.x + random.randint(-8, 8),
+                    "y": self.y,
+                    "vy": -random.uniform(0.5, 2.0),
+                    "life": 30 + random.randint(0, 15),
+                    "char": "+"
+                })
+            return False  # healed instead!
+
+        self.hp -= 1
+        self.hit_flash = 10  # White flash for 10 frames
+        # Flinch: knockback in projectile direction
+        self.flinch_dx = proj_dx * 4
+        self.flinch_dy = proj_dy * 4
+        self.flinch_timer = 8
+        if self.hp <= 0:
+            self.popping = True
+            self.pop_frame = 0
+            return True  # popped!
+        return False
+
+    def update(self, arena_rect, projectiles, enemy_x, enemy_y, all_kernels):
+        if not self.alive:
+            if self.popping:
+                self.pop_frame += 1
+                if self.pop_frame > 45:  # Longer pop animation
+                    self.popping = False
+            return
+
+        self.anim_frame += 1
+
+        # Track movement for squash-and-stretch
+        dx = self.x - self.prev_x
+        dy = self.y - self.prev_y
+        self.move_speed_sq = dx * dx + dy * dy
+        self.prev_x = self.x
+        self.prev_y = self.y
+
+        # Hit flash decay
+        if self.hit_flash > 0:
+            self.hit_flash -= 1
+
+        # Shield break animation
+        if self.shield_pop_frame > 0:
+            self.shield_pop_frame -= 1
+
+        # Flinch movement
+        if self.flinch_timer > 0:
+            self.x += self.flinch_dx * (self.flinch_timer / 8)
+            self.y += self.flinch_dy * (self.flinch_timer / 8)
+            self.flinch_timer -= 1
+
+        # Heal particles update
+        for hp in self.heal_particles[:]:
+            hp["y"] += hp["vy"]
+            hp["life"] -= 1
+            if hp["life"] <= 0:
+                self.heal_particles.remove(hp)
+
+        # Cooldowns
+        if self.ability_cooldown > 0:
+            self.ability_cooldown -= 1
+        if self.ability_timer > 0:
+            self.ability_timer -= 1
+            if self.ability_timer <= 0:
+                self.shield_active = False
+                self.heal_absorb = False
+
+        # Dash movement
+        if self.dashing:
+            self.dash_trail.append((self.x, self.y, self.base_color))
+            if len(self.dash_trail) > 12:
+                self.dash_trail.pop(0)
+            self.x += self.dash_dx * 12
+            self.y += self.dash_dy * 12
+            self.dash_timer -= 1
+            if self.dash_timer <= 0:
+                self.dashing = False
+                self.dash_trail = []
+        elif not self.is_player:
+            # AI movement
+            self.ai_update(arena_rect, projectiles, enemy_x, enemy_y, all_kernels)
+
+        # Keep in arena
+        margin = self.size + 5
+        self.x = max(arena_rect[0] + margin, min(arena_rect[0] + arena_rect[2] - margin, self.x))
+        self.y = max(arena_rect[1] + margin, min(arena_rect[1] + arena_rect[3] - margin, self.y))
+
+    def ai_update(self, arena_rect, projectiles, enemy_x, enemy_y, all_kernels):
+        # Dodge projectiles (high priority)
+        closest_proj = None
+        closest_dist = 150
+        for p in projectiles:
+            d = math.sqrt((p.x - self.x)**2 + (p.y - self.y)**2)
+            if d < closest_dist:
+                closest_dist = d
+                closest_proj = p
+
+        if closest_proj and closest_dist < 100:
+            # Dodge perpendicular to projectile direction
+            dodge_angle = math.atan2(closest_proj.dy, closest_proj.dx) + math.pi/2
+            if random.random() < 0.5:
+                dodge_angle += math.pi
+            self.x += math.cos(dodge_angle) * self.speed * 1.5
+            self.y += math.sin(dodge_angle) * self.speed * 1.5
+            self.direction = dodge_angle
+
+            # Use ability when in danger
+            if closest_dist < 60 and self.ability_cooldown <= 0:
+                self.use_ability()
+        else:
+            # Stay away from enemy
+            dist_to_enemy = math.sqrt((enemy_x - self.x)**2 + (enemy_y - self.y)**2)
+            if dist_to_enemy < 180:
+                flee_angle = math.atan2(self.y - enemy_y, self.x - enemy_x)
+                self.x += math.cos(flee_angle) * self.speed
+                self.y += math.sin(flee_angle) * self.speed
+                self.direction = flee_angle
+            else:
+                # Wander
+                self.ai_dodge_timer -= 1
+                if self.ai_dodge_timer <= 0:
+                    self.ai_dodge_timer = random.randint(30, 90)
+                    self.ai_target_x = random.randint(arena_rect[0] + 50, arena_rect[0] + arena_rect[2] - 50)
+                    self.ai_target_y = random.randint(arena_rect[1] + 50, arena_rect[1] + arena_rect[3] - 50)
+
+                dx = self.ai_target_x - self.x
+                dy = self.ai_target_y - self.y
+                dist = math.sqrt(dx*dx + dy*dy)
+                if dist > 5:
+                    self.x += (dx / dist) * self.speed * 0.7
+                    self.y += (dy / dist) * self.speed * 0.7
+                    self.direction = math.atan2(dy, dx)
+
+        # Random ability use
+        if random.random() < self.ai_ability_chance and self.ability_cooldown <= 0:
+            self.use_ability()
+
+    def draw(self, surface, frame):
+        if self.popping:
+            # === EPIC POP EXPLOSION ===
+            progress = self.pop_frame / 45.0
+
+            # Phase 1: White flash (first 5 frames)
+            if self.pop_frame < 5:
+                flash_r = self.size + 20
+                flash_surf = pygame.Surface((flash_r*2, flash_r*2), pygame.SRCALPHA)
+                flash_alpha = int(255 * (1 - self.pop_frame / 5.0))
+                pygame.draw.circle(flash_surf, (255, 255, 255, flash_alpha), (flash_r, flash_r), flash_r)
+                surface.blit(flash_surf, (int(self.x) - flash_r, int(self.y) - flash_r))
+
+            # Phase 2: Expanding debris ring
+            for i in range(16):
+                angle = i * math.pi / 8 + self.pop_frame * 0.12
+                dist = progress * 55
+                spin = math.sin(self.pop_frame * 0.3 + i * 0.5) * 3
+                px = self.x + math.cos(angle) * dist + spin
+                py = self.y + math.sin(angle) * dist
+                size = max(1, int(6 * (1 - progress)))
+                alpha = max(0, int(255 * (1 - progress)))
+                # Alternating white and yellow chunks
+                if i % 2 == 0:
+                    col = (alpha, alpha, min(255, alpha + 50))
+                else:
+                    col = (min(255, alpha + 30), alpha, max(0, alpha - 80))
+                pygame.draw.circle(surface, col, (int(px), int(py)), size)
+                # Trailing sparks from each chunk
+                if progress < 0.6:
+                    spark_x = px - math.cos(angle) * 5
+                    spark_y = py - math.sin(angle) * 5
+                    pygame.draw.circle(surface, (255, 255, 200), (int(spark_x), int(spark_y)), 1)
+
+            # Phase 3: Expanding shockwave ring
+            if self.pop_frame < 25:
+                ring_r = int(self.pop_frame * 3)
+                ring_alpha = max(0, 180 - self.pop_frame * 8)
+                ring_surf = pygame.Surface((ring_r*2+4, ring_r*2+4), pygame.SRCALPHA)
+                pygame.draw.circle(ring_surf, (*self.base_color[:3], ring_alpha), (ring_r+2, ring_r+2), ring_r, 3)
+                surface.blit(ring_surf, (int(self.x) - ring_r - 2, int(self.y) - ring_r - 2))
+
+            # "POP!" text with bounce
+            if self.pop_frame < 25:
+                scale = 1.0 + max(0, 1.0 - self.pop_frame / 8.0) * 0.8
+                font = pygame.font.Font(None, int(32 * scale))
+                pop_text = font.render("POP!", True, (255, 255, 100))
+                text_y = int(self.y) - 30 - self.pop_frame * 1.5
+                surface.blit(pop_text, (int(self.x) - pop_text.get_width()//2, int(text_y)))
+
+            # Smoke puffs (later frames)
+            if 10 < self.pop_frame < 35:
+                for i in range(3):
+                    smoke_angle = random.uniform(0, math.pi * 2)
+                    smoke_dist = random.uniform(5, progress * 30)
+                    sx = self.x + math.cos(smoke_angle) * smoke_dist
+                    sy = self.y + math.sin(smoke_angle) * smoke_dist
+                    smoke_r = random.randint(3, 7)
+                    smoke_alpha = max(0, 60 - self.pop_frame)
+                    smoke_surf = pygame.Surface((smoke_r*2+2, smoke_r*2+2), pygame.SRCALPHA)
+                    pygame.draw.circle(smoke_surf, (180, 180, 180, smoke_alpha), (smoke_r+1, smoke_r+1), smoke_r)
+                    surface.blit(smoke_surf, (int(sx) - smoke_r - 1, int(sy) - smoke_r - 1))
+            return
+
+        if not self.alive:
+            return
+
+        # === DASH TRAIL with color fade ===
+        for i, trail_data in enumerate(self.dash_trail):
+            tx, ty = trail_data[0], trail_data[1]
+            t_col = trail_data[2] if len(trail_data) > 2 else self.base_color
+            alpha = (i + 1) / max(1, len(self.dash_trail))
+            r = max(1, int(self.size * alpha * 0.8))
+            # Ghostly afterimage
+            ghost_surf = pygame.Surface((r*2+2, r*2+2), pygame.SRCALPHA)
+            ghost_alpha = int(120 * alpha)
+            ghost_col = (*t_col[:3], ghost_alpha)
+            pygame.draw.circle(ghost_surf, ghost_col, (r+1, r+1), r)
+            surface.blit(ghost_surf, (int(tx) - r - 1, int(ty) - r - 1))
+            # Speed lines behind dash
+            if i > 0:
+                prev = self.dash_trail[i-1]
+                pygame.draw.line(surface, (255, 255, 200, 80) if len(self.dash_trail) > 2 else (255, 255, 200),
+                               (int(prev[0]), int(prev[1])), (int(tx), int(ty)), 1)
+
+        x, y = int(self.x), int(self.y)
+        s = self.size
+
+        # === SQUASH AND STRETCH based on movement speed ===
+        move_spd = math.sqrt(self.move_speed_sq) if self.move_speed_sq > 0 else 0
+        stretch_factor = min(3.0, move_spd * 0.3)
+        base_wobble = math.sin(self.anim_frame * 0.08) * 1.5
+        if self.dashing:
+            stretch_factor = 4.0  # Maximum stretch during dash
+        stretch_x = s + int(base_wobble) - int(stretch_factor * 0.3)
+        stretch_y = s - int(base_wobble) + int(stretch_factor * 0.5)
+
+        # Flinch wobble
+        if self.flinch_timer > 0:
+            flinch_wobble = math.sin(self.flinch_timer * 2) * 3
+            stretch_x += int(flinch_wobble)
+
+        # === SHADOW (slightly bouncing) ===
+        shadow_bounce = abs(math.sin(self.anim_frame * 0.06)) * 2
+        shadow_surf = pygame.Surface((stretch_x*2+6, 8), pygame.SRCALPHA)
+        pygame.draw.ellipse(shadow_surf, (0, 0, 0, 50), (0, 0, stretch_x*2+6, 8))
+        surface.blit(shadow_surf, (x - stretch_x - 3, y + stretch_y + 2 + int(shadow_bounce)))
+
+        # === KERNEL BODY ===
+        body_color = self.base_color
+        if self.dashing:
+            body_color = (255, 255, 200)
+        if self.hit_flash > 0:
+            # White flash on hit!
+            flash_mix = self.hit_flash / 10.0
+            body_color = (
+                int(body_color[0] + (255 - body_color[0]) * flash_mix),
+                int(body_color[1] + (255 - body_color[1]) * flash_mix),
+                int(body_color[2] + (255 - body_color[2]) * flash_mix)
+            )
+
+        # Main body ellipse
+        pygame.draw.ellipse(surface, body_color,
+                          (x - stretch_x, y - stretch_y, stretch_x*2, stretch_y*2))
+        # Inner highlight (specular)
+        highlight = tuple(min(255, c + 60) for c in body_color)
+        hl_x = x - stretch_x + 3
+        hl_y = y - stretch_y + 2
+        pygame.draw.ellipse(surface, highlight,
+                          (hl_x, hl_y, stretch_x*2 - 8, stretch_y*2 - 6))
+        # Tiny white specular dot
+        pygame.draw.circle(surface, (255, 255, 255), (x - s//3, y - s//3), 2)
+
+        # Kernel texture bumps (deterministic, not random)
+        for i in range(4):
+            bump_angle = i * math.pi / 2 + 0.5
+            bx = x + int(math.cos(bump_angle) * s * 0.4)
+            by = y + int(math.sin(bump_angle) * s * 0.4)
+            darker = tuple(max(0, c - 35) for c in body_color)
+            pygame.draw.circle(surface, darker, (bx, by), 2)
+
+        # === EYES (expressive, looking around) ===
+        eye_y = y - 3
+        eye_sep = 5
+        # White sclera
+        eye_size = 4
+        if self.hp == 1:
+            eye_size = 5  # Wide scared eyes
+        pygame.draw.circle(surface, (255, 255, 255), (x - eye_sep, eye_y), eye_size)
+        pygame.draw.circle(surface, (255, 255, 255), (x + eye_sep, eye_y), eye_size)
+        # Pupils (look in direction, dilate when scared)
+        look_dx = math.cos(self.direction) * 1.5
+        look_dy = math.sin(self.direction) * 1.5
+        pupil_size = 2 if self.hp > 1 else 3
+        pygame.draw.circle(surface, (30, 30, 30), (int(x - eye_sep + look_dx), int(eye_y + look_dy)), pupil_size)
+        pygame.draw.circle(surface, (30, 30, 30), (int(x + eye_sep + look_dx), int(eye_y + look_dy)), pupil_size)
+        # Eye shine (tiny white dot on pupil)
+        pygame.draw.circle(surface, (255, 255, 255), (int(x - eye_sep + look_dx - 1), int(eye_y + look_dy - 1)), 1)
+        pygame.draw.circle(surface, (255, 255, 255), (int(x + eye_sep + look_dx - 1), int(eye_y + look_dy - 1)), 1)
+
+        # === MOUTH (emotional) ===
+        if self.hp == 1:
+            # Scared O mouth with teeth
+            pygame.draw.ellipse(surface, (50, 50, 50), (x - 4, y + 3, 8, 7))
+            pygame.draw.ellipse(surface, (80, 30, 30), (x - 3, y + 4, 6, 5))
+        elif self.dashing:
+            # Determined grit
+            pygame.draw.line(surface, (50, 50, 50), (x - 4, y + 5), (x + 4, y + 5), 2)
+        elif self.hit_flash > 0:
+            # Pain expression
+            pygame.draw.arc(surface, (50, 50, 50), (x - 5, y + 2, 10, 8), 0, math.pi, 2)
+        else:
+            # Little smile
+            pygame.draw.arc(surface, (50, 50, 50), (x - 4, y + 2, 8, 6), math.pi, 2*math.pi, 1)
+
+        # === SHIELD BUBBLE (animated) ===
+        if self.shield_active:
+            shield_r = s + 8 + int(math.sin(self.anim_frame * 0.1) * 2)
+            shield_surf = pygame.Surface((shield_r*2+4, shield_r*2+4), pygame.SRCALPHA)
+            # Rotating hex pattern on shield
+            pygame.draw.circle(shield_surf, (100, 180, 255, 70), (shield_r+2, shield_r+2), shield_r)
+            pygame.draw.circle(shield_surf, (150, 210, 255, 140), (shield_r+2, shield_r+2), shield_r, 2)
+            # Hex segments rotating
+            for i in range(6):
+                a = self.anim_frame * 0.03 + i * math.pi / 3
+                hx = shield_r + 2 + int(math.cos(a) * shield_r * 0.7)
+                hy = shield_r + 2 + int(math.sin(a) * shield_r * 0.7)
+                pygame.draw.circle(shield_surf, (180, 220, 255, 100), (hx, hy), 3)
+            surface.blit(shield_surf, (x - shield_r - 2, y - shield_r - 2))
+            # Sparkle
+            spark_angle = self.anim_frame * 0.15
+            spark_x = x + int(math.cos(spark_angle) * (shield_r - 2))
+            spark_y = y + int(math.sin(spark_angle) * (shield_r - 2))
+            pygame.draw.circle(surface, (220, 240, 255), (spark_x, spark_y), 3)
+            pygame.draw.circle(surface, (255, 255, 255), (spark_x, spark_y), 1)
+
+        # Shield break animation
+        if self.shield_pop_frame > 0:
+            break_r = s + 8 + (15 - self.shield_pop_frame) * 3
+            break_alpha = int(self.shield_pop_frame * 15)
+            break_surf = pygame.Surface((break_r*2+4, break_r*2+4), pygame.SRCALPHA)
+            pygame.draw.circle(break_surf, (100, 180, 255, break_alpha), (break_r+2, break_r+2), break_r, 2)
+            surface.blit(break_surf, (x - break_r - 2, y - break_r - 2))
+            # Glass shard particles
+            for i in range(6):
+                shard_a = i * math.pi / 3 + self.shield_pop_frame * 0.2
+                shard_d = (15 - self.shield_pop_frame) * 4
+                sx = x + int(math.cos(shard_a) * shard_d)
+                sy = y + int(math.sin(shard_a) * shard_d)
+                pygame.draw.polygon(surface, (150, 210, 255),
+                    [(sx, sy-3), (sx+2, sy+1), (sx-2, sy+1)])
+
+        # === HEAL AURA (spiraling green energy) ===
+        if self.heal_absorb:
+            for i in range(8):
+                angle = self.anim_frame * 0.08 + i * math.pi / 4
+                orbit_r = s + 8 + math.sin(self.anim_frame * 0.12 + i) * 4
+                hx = x + int(math.cos(angle) * orbit_r)
+                hy = y + int(math.sin(angle) * orbit_r)
+                pygame.draw.circle(surface, (50, 255, 50), (hx, hy), 3)
+                # Green sparkle trail
+                trail_x = x + int(math.cos(angle - 0.3) * orbit_r)
+                trail_y = y + int(math.sin(angle - 0.3) * orbit_r)
+                pygame.draw.circle(surface, (100, 255, 100), (trail_x, trail_y), 1)
+
+        # Rising heal + symbols
+        for hp in self.heal_particles:
+            alpha = max(0, min(255, hp["life"] * 8))
+            font = pygame.font.Font(None, 18)
+            plus_surf = font.render("+", True, (50, 255, 50))
+            surface.blit(plus_surf, (int(hp["x"]) - 4, int(hp["y"]) - 6))
+
+        # === HP BAR (animated, color-coded) ===
+        if self.hp < self.max_hp:
+            bar_w = 26
+            bar_h = 4
+            bar_x = x - bar_w // 2
+            bar_y = y + s + 6
+            pygame.draw.rect(surface, (40, 40, 40), (bar_x - 1, bar_y - 1, bar_w + 2, bar_h + 2))
+            fill = int(bar_w * self.hp / self.max_hp)
+            hp_color = (80, 220, 80) if self.hp > 1 else (255, 80, 80)
+            # Pulsing red when low HP
+            if self.hp == 1:
+                pulse = abs(math.sin(self.anim_frame * 0.15)) * 40
+                hp_color = (min(255, 215 + int(pulse)), 60, 60)
+            pygame.draw.rect(surface, hp_color, (bar_x, bar_y, fill, bar_h))
+            # Shine on HP bar
+            pygame.draw.line(surface, tuple(min(255, c + 40) for c in hp_color),
+                           (bar_x, bar_y), (bar_x + fill, bar_y), 1)
+
+        # === NAME TAG ===
+        if not self.is_player:
+            font = pygame.font.Font(None, 16)
+            name_surf = font.render(self.name, True, (200, 200, 200))
+            surface.blit(name_surf, (x - name_surf.get_width()//2, y - s - 14))
+        else:
+            # Player "YOU" with bouncing arrow
+            font = pygame.font.Font(None, 20)
+            you_surf = font.render("YOU", True, (255, 255, 100))
+            surface.blit(you_surf, (x - you_surf.get_width()//2, y - s - 16))
+            arrow_y = y - s - 22 + int(math.sin(self.anim_frame * 0.1) * 3)
+            # Glowing arrow
+            pygame.draw.polygon(surface, (255, 255, 100),
+                              [(x, arrow_y + 6), (x - 5, arrow_y), (x + 5, arrow_y)])
+            pygame.draw.polygon(surface, (255, 255, 200),
+                              [(x, arrow_y + 4), (x - 3, arrow_y + 1), (x + 3, arrow_y + 1)])
+
+        # === ABILITY COOLDOWN RING ===
+        if self.ability_cooldown > 0 and self.is_player:
+            cd_pct = self.ability_cooldown / KERNEL_TYPES[self.kernel_type]["cooldown"]
+            cd_angle = cd_pct * math.pi * 2
+            pygame.draw.arc(surface, (100, 100, 100), (x - s - 5, y - s - 5, (s+5)*2, (s+5)*2),
+                          -math.pi/2, -math.pi/2 + cd_angle, 2)
+            # "READY!" flash when ability comes off cooldown
+        elif self.ability_cooldown == 0 and self.is_player and self.anim_frame % 60 < 30:
+            font = pygame.font.Font(None, 12)
+            ready_surf = font.render("READY!", True, (100, 255, 100))
+            surface.blit(ready_surf, (x - ready_surf.get_width()//2, y + s + 12))
+
+
+# ============================================================
+# ROUND ENEMY (Unkillable!)
+# ============================================================
+class RoundEnemy:
+    def __init__(self, enemy_type, arena_rect):
+        self.type = enemy_type
+        self.x = arena_rect[0] + arena_rect[2] // 2
+        self.y = arena_rect[1] + arena_rect[3] // 2
+        self.speed = enemy_type["speed"]
+        self.fire_rate = enemy_type["fire_rate"]
+        self.fire_timer = 0
+        self.size = enemy_type["size"]
+        self.arena = arena_rect
+        self.direction = random.random() * math.pi * 2
+        self.target_x = self.x
+        self.target_y = self.y
+        self.wander_timer = 0
+        self.anim_frame = 0
+        self.name = enemy_type["name"]
+        self.warning_flash = 0
+
+    def update(self):
+        self.anim_frame += 1
+        self.fire_timer += 1
+
+        # Wander around arena menacingly
+        self.wander_timer -= 1
+        if self.wander_timer <= 0:
+            self.wander_timer = random.randint(60, 180)
+            self.target_x = random.randint(self.arena[0] + 80, self.arena[0] + self.arena[2] - 80)
+            self.target_y = random.randint(self.arena[1] + 80, self.arena[1] + self.arena[3] - 80)
+
+        dx = self.target_x - self.x
+        dy = self.target_y - self.y
+        dist = math.sqrt(dx*dx + dy*dy)
+        if dist > 5:
+            self.x += (dx / dist) * self.speed
+            self.y += (dy / dist) * self.speed
+            self.direction = math.atan2(dy, dx)
+
+    def should_fire(self):
+        if self.fire_timer >= self.fire_rate:
+            self.fire_timer = 0
+            self.warning_flash = 8
+            return True
+        return False
+
+    def create_projectiles(self, kernels):
+        """Fire projectiles at alive kernels."""
+        projs = []
+        alive_kernels = [k for k in kernels if k.alive]
+        if not alive_kernels:
+            return projs
+
+        et = self.type
+
+        if self.name == "BUTTER":
+            # Aimed shot at random kernel
+            target = random.choice(alive_kernels)
+            dx = target.x - self.x
+            dy = target.y - self.y
+            dist = math.sqrt(dx*dx + dy*dy)
+            if dist > 0:
+                projs.append(Projectile(self.x, self.y, dx/dist, dy/dist,
+                            et["proj_speed"], et["proj_color"], et["proj_size"], self.name))
+        elif self.name == "SALT":
+            # Shotgun burst! 5 projectiles in a spread
+            target = random.choice(alive_kernels)
+            base_angle = math.atan2(target.y - self.y, target.x - self.x)
+            for i in range(5):
+                angle = base_angle + (i - 2) * 0.15
+                projs.append(Projectile(self.x, self.y, math.cos(angle), math.sin(angle),
+                            et["proj_speed"], et["proj_color"], et["proj_size"], self.name))
+        elif self.name == "FIRE":
+            # Ring of fire! 8 projectiles in all directions
+            for i in range(8):
+                angle = i * math.pi / 4 + self.anim_frame * 0.02
+                projs.append(Projectile(self.x, self.y, math.cos(angle), math.sin(angle),
+                            et["proj_speed"], et["proj_color"], et["proj_size"], self.name))
+        elif self.name == "MICROWAVE":
+            # Slow expanding wave — 12 projectiles in all directions
+            for i in range(12):
+                angle = i * math.pi / 6
+                projs.append(Projectile(self.x, self.y, math.cos(angle), math.sin(angle),
+                            et["proj_speed"], et["proj_color"], et["proj_size"], self.name))
+
+        return projs
+
+    def draw(self, surface, frame):
+        x, y = int(self.x), int(self.y)
+        s = self.size
+
+        # Warning flash before firing (bigger, more dramatic)
+        if self.warning_flash > 0:
+            self.warning_flash -= 1
+            glow_r = s + 25 + (8 - self.warning_flash) * 3
+            glow_surf = pygame.Surface((glow_r*2, glow_r*2), pygame.SRCALPHA)
+            flash_alpha = int(100 * (self.warning_flash / 8.0))
+            pygame.draw.circle(glow_surf, (*self.type["color"][:3], flash_alpha), (glow_r, glow_r), glow_r)
+            surface.blit(glow_surf, (x - glow_r, y - glow_r))
+            # Exclamation marks around
+            font = pygame.font.Font(None, 20)
+            for i in range(4):
+                a = i * math.pi / 2 + self.anim_frame * 0.1
+                ex = x + int(math.cos(a) * (s + 30))
+                ey = y + int(math.sin(a) * (s + 30))
+                warn_s = font.render("!", True, (255, 50, 50))
+                surface.blit(warn_s, (ex - 3, ey - 8))
+
+        # Pulsing menacing aura (double-layer)
+        pulse = abs(math.sin(self.anim_frame * 0.06)) * 10
+        aura_r = s + int(pulse) + 8
+        aura_surf = pygame.Surface((aura_r*2+4, aura_r*2+4), pygame.SRCALPHA)
+        pygame.draw.circle(aura_surf, (*self.type["color"][:3], 25), (aura_r+2, aura_r+2), aura_r)
+        pygame.draw.circle(aura_surf, (*self.type["color"][:3], 15), (aura_r+2, aura_r+2), aura_r + 5)
+        surface.blit(aura_surf, (x - aura_r - 2, y - aura_r - 2))
+
+        # Shadow
+        shadow_w = s * 2 + 8
+        shadow_surf = pygame.Surface((shadow_w, 10), pygame.SRCALPHA)
+        pygame.draw.ellipse(shadow_surf, (0, 0, 0, 35), (0, 0, shadow_w, 10))
+        surface.blit(shadow_surf, (x - shadow_w//2, y + s + 5))
+
+        # Draw enemy based on type
+        color = self.type["color"]
+        if self.name == "BUTTER":
+            # Butter pat with wobble
+            wobble = math.sin(self.anim_frame * 0.08) * 2
+            pygame.draw.rect(surface, color, (x - s + int(wobble), y - s//2, s*2, s), 0, 8)
+            pygame.draw.rect(surface, (255, 240, 150), (x - s + 3 + int(wobble), y - s//2 + 3, s*2 - 6, s - 6), 0, 6)
+            # Shiny highlight on butter
+            pygame.draw.rect(surface, (255, 250, 200), (x - s//2, y - s//2 + 4, s//2, 3), 0, 2)
+            # Animated drips (longer, more viscous)
+            for i in range(4):
+                drip_x = x - s//2 + i * s//3
+                drip_len = 5 + int(abs(math.sin(self.anim_frame * 0.05 + i * 1.5)) * 12)
+                drip_y = y + s//2
+                pygame.draw.ellipse(surface, (255, 220, 80), (drip_x - 3, drip_y, 6, drip_len))
+                # Drip drop at bottom
+                if drip_len > 10:
+                    pygame.draw.circle(surface, (255, 210, 60), (drip_x, drip_y + drip_len), 3)
+
+        elif self.name == "SALT":
+            # Salt shaker with shake animation
+            shake_x = int(math.sin(self.anim_frame * 0.3) * 2) if self.fire_timer > self.fire_rate - 20 else 0
+            pygame.draw.rect(surface, color, (x - s//2 + shake_x, y - s, s, s*2), 0, 5)
+            pygame.draw.rect(surface, (210, 210, 220), (x - s//2 + 2 + shake_x, y - s + 2, s - 4, s*2 - 4), 0, 4)
+            # Cap
+            pygame.draw.rect(surface, (170, 170, 180), (x - s//2 - 2 + shake_x, y - s - 4, s + 4, 8), 0, 3)
+            # Holes on top (animated)
+            for i in range(4):
+                pygame.draw.circle(surface, (120, 120, 130), (x - 5 + i*3 + shake_x, y - s + 5), 2)
+            # Salt crystals cascading down
+            for i in range(8):
+                salt_frame = (self.anim_frame + i * 7) % 40
+                px = x + shake_x + random.randint(-s//2, s//2)
+                py = y + s + salt_frame * 0.5
+                crystal_size = 2 if salt_frame < 20 else 1
+                alpha = max(0, 255 - salt_frame * 6)
+                if alpha > 0:
+                    pygame.draw.rect(surface, (240, 240, 255), (px, int(py), crystal_size, crystal_size))
+
+        elif self.name == "FIRE":
+            # Multi-layer animated flame
+            # Outer flame (dark red, flickering)
+            for layer in range(3):
+                flame_pts = []
+                num_pts = 12 - layer * 2
+                for i in range(num_pts):
+                    angle = i * math.pi * 2 / num_pts
+                    flicker = math.sin(self.anim_frame * (0.15 + layer * 0.05) + i * 0.7) * (10 - layer * 3)
+                    r = (s - layer * 6) + flicker
+                    # Flames rise upward
+                    if angle > math.pi * 0.5 and angle < math.pi * 1.5:
+                        r += 5  # Extra height on top
+                    flame_pts.append((x + int(math.cos(angle) * r), y + int(math.sin(angle) * r)))
+                layer_colors = [color, (255, 150, 30), (255, 220, 80)]
+                pygame.draw.polygon(surface, layer_colors[layer], flame_pts)
+            # White hot core
+            pygame.draw.circle(surface, (255, 255, 220), (x, y), s//4)
+            # Floating embers
+            for i in range(5):
+                ember_frame = (self.anim_frame + i * 13) % 50
+                ex = x + int(math.sin(ember_frame * 0.2 + i) * 15)
+                ey = y - s - ember_frame * 0.8
+                ember_alpha = max(0, 255 - ember_frame * 5)
+                if ember_alpha > 0:
+                    pygame.draw.circle(surface, (255, 180, 50), (ex, int(ey)), 2)
+                    pygame.draw.circle(surface, (255, 255, 150), (ex, int(ey)), 1)
+
+        elif self.name == "MICROWAVE":
+            # Microwave with humming animation
+            hum = math.sin(self.anim_frame * 0.2) * 1
+            pygame.draw.rect(surface, (70, 70, 80), (x - s + int(hum), y - s*3//4, s*2, s*3//2), 0, 6)
+            # Door outline
+            pygame.draw.rect(surface, (90, 90, 100), (x - s + 3 + int(hum), y - s*3//4 + 3, s*2 - 6, s*3//2 - 6), 0, 4)
+            # Screen with scanline effect
+            glow = abs(math.sin(self.anim_frame * 0.08)) * 80
+            screen_color = (int(min(255, 80 + glow)), 255, int(min(255, 80 + glow)))
+            pygame.draw.rect(surface, screen_color, (x - s + 8 + int(hum), y - s*3//4 + 8, s*2 - 16, s - 8), 0, 3)
+            # Scanlines
+            for sl in range(y - s*3//4 + 8, y - s*3//4 + s, 4):
+                pygame.draw.line(surface, (0, 50, 0), (x - s + 8 + int(hum), sl), (x + s - 8 + int(hum), sl), 1)
+            # Handle/buttons
+            pygame.draw.rect(surface, (50, 50, 55), (x + s - 12 + int(hum), y - 5, 6, 20), 0, 2)
+            pygame.draw.circle(surface, (200, 60, 60), (x + s - 9 + int(hum), y + 20), 3)
+            # Radiation waves (expanding rings)
+            for i in range(4):
+                wave_r = int(15 + (self.anim_frame * 1.5 + i * 18) % 70)
+                wave_surf = pygame.Surface((wave_r*2+4, wave_r*2+4), pygame.SRCALPHA)
+                alpha = max(0, 90 - wave_r)
+                pygame.draw.circle(wave_surf, (100, 255, 100, alpha), (wave_r+2, wave_r+2), wave_r, 2)
+                surface.blit(wave_surf, (x - wave_r - 2, y - wave_r - 2))
+
+        # === ANIMATED ANGRY EYES ===
+        eye_y = y - 2
+        # Pupils pulse with rage
+        rage_pulse = abs(math.sin(self.anim_frame * 0.1)) * 1
+        eye_r = 4 + int(rage_pulse)
+        pygame.draw.circle(surface, (255, 30, 0), (x - 6, eye_y), eye_r)
+        pygame.draw.circle(surface, (255, 30, 0), (x + 6, eye_y), eye_r)
+        # Glowing red inner pupil
+        pygame.draw.circle(surface, (255, 100, 0), (x - 6, eye_y), 2)
+        pygame.draw.circle(surface, (255, 100, 0), (x + 6, eye_y), 2)
+        # Eye shine
+        pygame.draw.circle(surface, (255, 200, 200), (x - 7, eye_y - 1), 1)
+        pygame.draw.circle(surface, (255, 200, 200), (x + 5, eye_y - 1), 1)
+        # Angry eyebrows (animated — twitch)
+        brow_twitch = int(math.sin(self.anim_frame * 0.15) * 1)
+        pygame.draw.line(surface, (0, 0, 0), (x - 11, eye_y - 7 + brow_twitch), (x - 3, eye_y - 3), 3)
+        pygame.draw.line(surface, (0, 0, 0), (x + 11, eye_y - 7 + brow_twitch), (x + 3, eye_y - 3), 3)
+
+        # Name label with glow
+        font = pygame.font.Font(None, 24)
+        name_text = font.render(self.name, True, self.type["color"])
+        # Text shadow
+        shadow_text = font.render(self.name, True, (0, 0, 0))
+        surface.blit(shadow_text, (x - shadow_text.get_width()//2 + 1, y - s - 21))
+        surface.blit(name_text, (x - name_text.get_width()//2, y - s - 22))
+        # "UNKILLABLE!" pulsing red
+        warn_font = pygame.font.Font(None, 16)
+        warn_pulse = abs(math.sin(self.anim_frame * 0.08))
+        warn_color = (255, int(50 + warn_pulse * 40), int(50 + warn_pulse * 40))
+        warn = warn_font.render("UNKILLABLE!", True, warn_color)
+        surface.blit(warn, (x - warn.get_width()//2, y - s - 8))
+
+
+# ============================================================
+# MAIN GAME CLASS
+# ============================================================
+class PopcornGame:
+    def __init__(self):
+        self.screen = pygame.display.set_mode((WIDTH, HEIGHT))
+        pygame.display.set_caption("POPCORN - Battle Royale!")
+        self.clock = pygame.time.Clock()
+        self.music = MusicGenerator()
+        self.current_music = None
+        self.font_large = pygame.font.Font(None, 72)
+        self.font_med = pygame.font.Font(None, 40)
+        self.font_small = pygame.font.Font(None, 28)
+        self.font_tiny = pygame.font.Font(None, 20)
+        self.frame = 0
+
+        # Arena (centered rectangle with margins for HUD)
+        self.arena = (50, 60, WIDTH - 100, HEIGHT - 120)
+
+        # Game state
+        self.state = "menu"  # menu, type_select, playing, round_intro, round_end, game_over, victory
+        self.round_num = 0  # 0-3
+        self.player_type = 0  # which kernel type player chose
+        self.kernels = []
+        self.projectiles = []
+        self.enemy = None
+        self.particles = []
+        self.shockwaves = []
+        self.kill_feed = []
+        self.countdown = 0
+        self._go_flash = 0
+        self.round_timer = 0
+        self.screen_shake = 0
+        self.shake_intensity = 0
+
+        # Menu
+        self.menu_sel = 0
+        self.type_sel = 0
+
+        # Scores
+        self.rounds_won = 0
+        self.total_pops = 0
+
+        self.play_music("menu")
+
+    def play_music(self, which):
+        if self.current_music:
+            self.current_music.stop()
+        if which == "battle":
+            self.current_music = self.music.play_loop(self.music.generate_battle_music())
+        elif which == "menu":
+            self.current_music = self.music.play_loop(self.music.generate_menu_music())
+        elif which == "victory":
+            self.current_music = self.music.play_once(self.music.generate_victory_music())
+
+    def setup_round(self):
+        """Set up a new round."""
+        self.kernels = []
+        self.projectiles = []
+        self.particles = []
+        self.shockwaves = []
+        self.kill_feed = []
+
+        # Player kernel
+        px = self.arena[0] + random.randint(50, self.arena[2] - 50)
+        py = self.arena[1] + random.randint(50, self.arena[3] - 50)
+        player = Kernel(px, py, "YOU", self.player_type, is_player=True)
+        self.kernels.append(player)
+
+        # 20 AI kernels
+        names = random.sample(AI_NAMES, 20)
+        for i in range(20):
+            kx = self.arena[0] + random.randint(50, self.arena[2] - 50)
+            ky = self.arena[1] + random.randint(50, self.arena[3] - 50)
+            kt = random.randint(0, 2)
+            ai = Kernel(kx, ky, names[i], kt)
+            self.kernels.append(ai)
+
+        # Round enemy
+        enemy_type = ROUND_ENEMIES[self.round_num]
+        self.enemy = RoundEnemy(enemy_type, self.arena)
+
+        self.round_timer = ROUND_TIME
+        self.countdown = 180  # 3s countdown
+        self.state = "playing"
+        self.play_music("battle")
+
+    def run(self):
+        while True:
+            self.clock.tick(FPS)
+            self.frame += 1
+
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    pygame.quit()
+                    sys.exit()
+                if event.type == pygame.KEYDOWN:
+                    self.handle_keydown(event.key)
+
+            self.update()
+            self.draw()
+            pygame.display.flip()
+
+    def handle_keydown(self, key):
+        if self.state == "menu":
+            if key == pygame.K_UP:
+                self.menu_sel = (self.menu_sel - 1) % 3
+            elif key == pygame.K_DOWN:
+                self.menu_sel = (self.menu_sel + 1) % 3
+            elif key in (pygame.K_RETURN, pygame.K_SPACE):
+                if self.menu_sel == 0:
+                    self.state = "type_select"
+                elif self.menu_sel == 1:
+                    self.state = "type_select"  # same for now
+                elif self.menu_sel == 2:
+                    pygame.quit()
+                    sys.exit()
+
+        elif self.state == "type_select":
+            if key == pygame.K_LEFT:
+                self.type_sel = (self.type_sel - 1) % 3
+            elif key == pygame.K_RIGHT:
+                self.type_sel = (self.type_sel + 1) % 3
+            elif key in (pygame.K_RETURN, pygame.K_SPACE):
+                self.player_type = self.type_sel
+                self.round_num = 0
+                self.rounds_won = 0
+                self.total_pops = 0
+                self.state = "round_intro"
+            elif key == pygame.K_ESCAPE:
+                self.state = "menu"
+
+        elif self.state == "playing":
+            if key == pygame.K_SPACE:
+                # Use ability
+                player = self.get_player()
+                if player and player.alive:
+                    player.use_ability()
+            elif key == pygame.K_ESCAPE:
+                self.state = "menu"
+                self.play_music("menu")
+
+        elif self.state == "round_intro":
+            if key in (pygame.K_RETURN, pygame.K_SPACE):
+                self.setup_round()
+
+        elif self.state in ("round_end", "game_over", "victory"):
+            if key in (pygame.K_RETURN, pygame.K_SPACE):
+                if self.state == "round_end":
+                    self.round_num += 1
+                    if self.round_num >= 4:
+                        self.state = "victory"
+                        self.play_music("victory")
+                    else:
+                        self.state = "round_intro"
+                else:
+                    self.state = "menu"
+                    self.play_music("menu")
+
+    def get_player(self):
+        for k in self.kernels:
+            if k.is_player:
+                return k
+        return None
+
+    def update(self):
+        if self.state != "playing":
+            return
+
+        # Countdown
+        if self.countdown > 0:
+            self.countdown -= 1
+            if self.countdown == 0:
+                self._go_flash = 30  # Trigger "GO!" flash
+            return
+
+        # Screen shake
+        if self.screen_shake > 0:
+            self.screen_shake -= 1
+
+        self.round_timer -= 1
+
+        # Player movement
+        player = self.get_player()
+        if player and player.alive and not player.dashing:
+            keys = pygame.key.get_pressed()
+            dx, dy = 0, 0
+            if keys[pygame.K_UP] or keys[pygame.K_w]:
+                dy = -1
+            elif keys[pygame.K_DOWN] or keys[pygame.K_s]:
+                dy = 1
+            if keys[pygame.K_LEFT] or keys[pygame.K_a]:
+                dx = -1
+            elif keys[pygame.K_RIGHT] or keys[pygame.K_d]:
+                dx = 1
+
+            if dx != 0 or dy != 0:
+                dist = math.sqrt(dx*dx + dy*dy)
+                player.x += (dx / dist) * player.speed
+                player.y += (dy / dist) * player.speed
+                player.direction = math.atan2(dy, dx)
+
+        # Update all kernels
+        enemy_x = self.enemy.x if self.enemy else 0
+        enemy_y = self.enemy.y if self.enemy else 0
+        for kernel in self.kernels:
+            kernel.update(self.arena, self.projectiles, enemy_x, enemy_y, self.kernels)
+
+        # Update enemy
+        if self.enemy:
+            self.enemy.update()
+            if self.enemy.should_fire():
+                new_projs = self.enemy.create_projectiles(self.kernels)
+                self.projectiles.extend(new_projs)
+
+        # Update projectiles
+        for p in self.projectiles[:]:
+            p.update()
+            # Remove if out of arena or expired
+            if (p.x < self.arena[0] - 20 or p.x > self.arena[0] + self.arena[2] + 20 or
+                p.y < self.arena[1] - 20 or p.y > self.arena[1] + self.arena[3] + 20 or
+                p.life <= 0):
+                self.projectiles.remove(p)
+                continue
+
+            # Check collision with kernels
+            for kernel in self.kernels:
+                if not kernel.alive:
+                    continue
+                dist = math.sqrt((p.x - kernel.x)**2 + (p.y - kernel.y)**2)
+                if dist < kernel.size + p.size:
+                    popped = kernel.take_hit(p.dx, p.dy)
+                    if popped:
+                        kernel.alive = False
+                        self.total_pops += 1
+                        self.screen_shake = 15
+                        self.shake_intensity = 8
+                        # Kill feed entry
+                        self.kill_feed.append({
+                            "name": kernel.name,
+                            "enemy": self.enemy.name if self.enemy else "?",
+                            "timer": 180
+                        })
+                        # Big pop particles (chunks flying out)
+                        for _ in range(16):
+                            angle = random.uniform(0, math.pi * 2)
+                            spd = random.uniform(1.5, 5.0)
+                            self.particles.append({
+                                "x": kernel.x + random.randint(-5, 5),
+                                "y": kernel.y + random.randint(-5, 5),
+                                "dx": math.cos(angle) * spd,
+                                "dy": math.sin(angle) * spd,
+                                "life": 35 + random.randint(0, 15),
+                                "color": (255, 255, random.randint(150, 255)),
+                                "size": random.randint(2, 5)
+                            })
+                        # Shockwave ring
+                        self.shockwaves.append({
+                            "x": kernel.x,
+                            "y": kernel.y,
+                            "radius": 5,
+                            "max_radius": 60,
+                            "color": kernel.base_color,
+                            "alpha": 200
+                        })
+                    else:
+                        # Hit but survived — small particles
+                        for _ in range(3):
+                            self.particles.append({
+                                "x": kernel.x + random.randint(-5, 5),
+                                "y": kernel.y + random.randint(-5, 5),
+                                "life": 15,
+                                "color": p.color
+                            })
+                        self.screen_shake = 4
+                        self.shake_intensity = 3
+                    if p in self.projectiles:
+                        self.projectiles.remove(p)
+                    break
+
+        # Particles (with movement support)
+        for p in self.particles:
+            p["life"] -= 1
+            if "dx" in p:
+                p["x"] += p["dx"]
+                p["y"] += p["dy"]
+                p["dy"] += 0.1  # gravity
+                if "size" in p:
+                    p["size"] = max(1, p["size"] - 0.05)
+        self.particles = [p for p in self.particles if p["life"] > 0]
+
+        # Shockwaves
+        for sw in self.shockwaves[:]:
+            sw["radius"] += 3
+            sw["alpha"] = max(0, sw["alpha"] - 8)
+            if sw["radius"] >= sw["max_radius"] or sw["alpha"] <= 0:
+                self.shockwaves.remove(sw)
+
+        # Kill feed timers
+        for kf in self.kill_feed[:]:
+            kf["timer"] -= 1
+            if kf["timer"] <= 0:
+                self.kill_feed.remove(kf)
+
+        # Check round end conditions
+        alive_kernels = [k for k in self.kernels if k.alive]
+        player_alive = player and player.alive
+
+        if not player_alive:
+            self.state = "game_over"
+            self.play_music("menu")
+        elif len(alive_kernels) <= 1:
+            # Player is last standing!
+            self.rounds_won += 1
+            self.state = "round_end"
+            self.play_music("victory")
+        elif self.round_timer <= 0:
+            # Time's up — whoever has most HP wins
+            if player_alive:
+                self.rounds_won += 1
+                self.state = "round_end"
+                self.play_music("victory")
+            else:
+                self.state = "game_over"
+                self.play_music("menu")
+
+    # ---- DRAWING ----
+    def draw(self):
+        if self.state == "menu":
+            self.draw_menu()
+        elif self.state == "type_select":
+            self.draw_type_select()
+        elif self.state == "round_intro":
+            self.draw_round_intro()
+        elif self.state == "playing":
+            self.draw_game()
+        elif self.state == "round_end":
+            self.draw_round_end()
+        elif self.state == "game_over":
+            self.draw_game()
+            self.draw_game_over()
+        elif self.state == "victory":
+            self.draw_victory()
+
+    def draw_game(self):
+        self.screen.fill(COL_BG)
+
+        # Screen shake
+        sx, sy = 0, 0
+        if self.screen_shake > 0:
+            sx = random.randint(-self.shake_intensity, self.shake_intensity)
+            sy = random.randint(-self.shake_intensity, self.shake_intensity)
+
+        # Arena
+        arena_rect = (self.arena[0] + sx, self.arena[1] + sy, self.arena[2], self.arena[3])
+        pygame.draw.rect(self.screen, COL_ARENA, arena_rect, 0, 8)
+        pygame.draw.rect(self.screen, COL_BORDER, arena_rect, 3, 8)
+
+        # Arena floor pattern (subtle grid)
+        for gx in range(self.arena[0], self.arena[0] + self.arena[2], 40):
+            pygame.draw.line(self.screen, (65, 50, 35),
+                           (gx + sx, self.arena[1] + sy),
+                           (gx + sx, self.arena[1] + self.arena[3] + sy), 1)
+        for gy in range(self.arena[1], self.arena[1] + self.arena[3], 40):
+            pygame.draw.line(self.screen, (65, 50, 35),
+                           (self.arena[0] + sx, gy + sy),
+                           (self.arena[0] + self.arena[2] + sx, gy + sy), 1)
+
+        # Draw projectiles
+        for p in self.projectiles:
+            p.draw(self.screen)
+
+        # Draw particles (upgraded: support size, directional, gravity)
+        for p in self.particles:
+            px, py = int(p["x"]) + sx, int(p["y"]) + sy
+            size = p.get("size", max(1, p["life"] // 6))
+            if isinstance(size, float):
+                size = max(1, int(size))
+            pygame.draw.circle(self.screen, p["color"], (px, py), size)
+            # Glow for bright particles
+            if p["life"] > 15 and size > 2:
+                glow_surf = pygame.Surface((size*4+2, size*4+2), pygame.SRCALPHA)
+                glow_alpha = min(60, p["life"] * 2)
+                pygame.draw.circle(glow_surf, (*p["color"][:3], glow_alpha), (size*2+1, size*2+1), size*2)
+                self.screen.blit(glow_surf, (px - size*2 - 1, py - size*2 - 1))
+
+        # Draw shockwaves
+        for sw in self.shockwaves:
+            sw_r = int(sw["radius"])
+            if sw_r > 2:
+                sw_surf = pygame.Surface((sw_r*2+4, sw_r*2+4), pygame.SRCALPHA)
+                sw_alpha = int(sw["alpha"])
+                sw_col = sw.get("color", (255, 255, 255))
+                pygame.draw.circle(sw_surf, (*sw_col[:3], sw_alpha), (sw_r+2, sw_r+2), sw_r, 3)
+                self.screen.blit(sw_surf, (int(sw["x"]) + sx - sw_r - 2, int(sw["y"]) + sy - sw_r - 2))
+
+        # Draw kernels (dead ones first for layering)
+        for kernel in sorted(self.kernels, key=lambda k: (k.alive, k.is_player)):
+            kernel.draw(self.screen, self.frame)
+
+        # Draw enemy
+        if self.enemy:
+            self.enemy.draw(self.screen, self.frame)
+
+        # HUD
+        self.draw_hud()
+
+        # Kill feed (top-right corner)
+        feed_y = 65
+        feed_font = pygame.font.Font(None, 18)
+        for kf in self.kill_feed[-5:]:  # Show last 5
+            alpha = min(255, kf["timer"] * 3)
+            feed_text = f"{kf['enemy']} popped {kf['name']}!"
+            feed_surf = feed_font.render(feed_text, True, (255, 150, 150))
+            self.screen.blit(feed_surf, (WIDTH - feed_surf.get_width() - 10, feed_y))
+            feed_y += 16
+
+        # Countdown
+        if self.countdown > 0:
+            overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+            overlay.fill((0, 0, 0, 100))
+            self.screen.blit(overlay, (0, 0))
+            if self.countdown > 120:
+                ct = "3"
+                cc = (255, 80, 80)
+            elif self.countdown > 60:
+                ct = "2"
+                cc = (255, 200, 50)
+            else:
+                ct = "1"
+                cc = (50, 255, 100)
+            scale = 1.0 + (self.countdown % 60) / 60.0 * 0.5
+            cf = pygame.font.Font(None, int(120 * scale))
+            rendered = cf.render(ct, True, cc)
+            self.screen.blit(rendered, (WIDTH//2 - rendered.get_width()//2, HEIGHT//2 - rendered.get_height()//2))
+
+            enemy_name = ROUND_ENEMIES[self.round_num]["name"]
+            info = self.font_small.render(f"Round {self.round_num + 1}: Watch out for {enemy_name}!", True, (255, 200, 100))
+            self.screen.blit(info, (WIDTH//2 - info.get_width()//2, HEIGHT//2 + 80))
+
+        # "GO!" flash right after countdown ends
+        elif hasattr(self, '_go_flash') and self._go_flash > 0:
+            self._go_flash -= 1
+            go_scale = 1.5 + self._go_flash / 30.0 * 0.5
+            go_font = pygame.font.Font(None, int(80 * go_scale))
+            go_text = go_font.render("GO!", True, (50, 255, 100))
+            go_alpha = int(self._go_flash * 8)
+            self.screen.blit(go_text, (WIDTH//2 - go_text.get_width()//2, HEIGHT//2 - go_text.get_height()//2))
+
+    def draw_hud(self):
+        # Top bar
+        hud_bg = pygame.Surface((WIDTH, 55), pygame.SRCALPHA)
+        hud_bg.fill((0, 0, 0, 150))
+        self.screen.blit(hud_bg, (0, 0))
+
+        # Round info
+        round_text = self.font_med.render(f"ROUND {self.round_num + 1}/4", True, (255, 200, 100))
+        self.screen.blit(round_text, (10, 10))
+
+        # Enemy name
+        if self.enemy:
+            enemy_text = self.font_small.render(f"vs {self.enemy.name}", True, self.enemy.type["color"])
+            self.screen.blit(enemy_text, (200, 15))
+
+        # Timer
+        secs = max(0, self.round_timer // 60)
+        mins = secs // 60
+        secs_rem = secs % 60
+        timer_color = (255, 255, 255) if secs > 30 else (255, 80, 80)
+        timer_text = self.font_med.render(f"{mins}:{secs_rem:02d}", True, timer_color)
+        self.screen.blit(timer_text, (WIDTH//2 - timer_text.get_width()//2, 10))
+
+        # Alive count
+        alive = sum(1 for k in self.kernels if k.alive)
+        alive_text = self.font_small.render(f"Alive: {alive}/21", True, (200, 200, 200))
+        self.screen.blit(alive_text, (WIDTH - alive_text.get_width() - 10, 5))
+
+        # Player HP
+        player = self.get_player()
+        if player and player.alive:
+            hp_text = self.font_small.render(f"HP: {player.hp}/{player.max_hp}", True,
+                                            (80, 220, 80) if player.hp > 1 else (255, 80, 80))
+            self.screen.blit(hp_text, (WIDTH - 120, 30))
+
+        # Ability indicator (bottom)
+        if player and player.alive:
+            ab_y = HEIGHT - 50
+            kt = KERNEL_TYPES[self.player_type]
+            ab_bg = pygame.Surface((250, 45), pygame.SRCALPHA)
+            ab_bg.fill((0, 0, 0, 150))
+            self.screen.blit(ab_bg, (WIDTH//2 - 125, ab_y))
+
+            if player.ability_cooldown > 0:
+                cd_pct = player.ability_cooldown / kt["cooldown"]
+                cd_text = self.font_small.render(f"[SPACE] {kt['name']} ({int(cd_pct * 100)}%)", True, (120, 120, 120))
+                # Cooldown bar
+                bar_w = 240
+                fill = int(bar_w * (1 - cd_pct))
+                pygame.draw.rect(self.screen, (50, 50, 50), (WIDTH//2 - 120, ab_y + 30, bar_w, 6))
+                pygame.draw.rect(self.screen, kt["icon_color"], (WIDTH//2 - 120, ab_y + 30, fill, 6))
+            else:
+                cd_text = self.font_small.render(f"[SPACE] {kt['name']} READY!", True, kt["icon_color"])
+            self.screen.blit(cd_text, (WIDTH//2 - cd_text.get_width()//2, ab_y + 5))
+
+    def draw_menu(self):
+        self.screen.fill((20, 15, 10))
+
+        # Animated popcorn background
+        for i in range(20):
+            x = (self.frame * (0.3 + i * 0.15) + i * 60) % (WIDTH + 40) - 20
+            y = 100 + i * 35 + math.sin(self.frame * 0.02 + i) * 12
+            color = (200 + (i*3) % 55, 180 + (i*5) % 75, 80 + (i*7) % 100)
+            pygame.draw.circle(self.screen, color, (int(x), int(y)), 8 + i % 4)
+
+        # Title
+        title = self.font_large.render("POPCORN", True, (255, 230, 100))
+        shadow = self.font_large.render("POPCORN", True, (100, 80, 30))
+        self.screen.blit(shadow, (WIDTH//2 - title.get_width()//2 + 3, 53))
+        self.screen.blit(title, (WIDTH//2 - title.get_width()//2, 50))
+
+        sub = self.font_med.render("BATTLE ROYALE!", True, (255, 100, 50))
+        self.screen.blit(sub, (WIDTH//2 - sub.get_width()//2, 125))
+
+        # Kernel vs enemies illustration
+        kx = WIDTH//2 - 40
+        pygame.draw.circle(self.screen, (255, 220, 100), (kx, 200), 20)
+        pygame.draw.circle(self.screen, (255, 240, 150), (kx, 200), 15)
+        pygame.draw.circle(self.screen, (255, 255, 255), (kx - 5, 195), 4)
+        pygame.draw.circle(self.screen, (255, 255, 255), (kx + 5, 195), 4)
+        pygame.draw.circle(self.screen, (0, 0, 0), (kx - 5, 195), 2)
+        pygame.draw.circle(self.screen, (0, 0, 0), (kx + 5, 195), 2)
+
+        vs = self.font_small.render("VS", True, (255, 80, 80))
+        self.screen.blit(vs, (WIDTH//2 - 8, 190))
+
+        # Enemy icons
+        for i, enemy in enumerate(ROUND_ENEMIES):
+            ex = WIDTH//2 + 40 + i * 30
+            pygame.draw.circle(self.screen, enemy["color"], (ex, 200), 12)
+
+        # Menu options
+        options = ["START GAME", "HOW TO PLAY", "QUIT"]
+        for i, opt in enumerate(options):
+            color = (255, 255, 100) if i == self.menu_sel else (200, 200, 200)
+            prefix = ">> " if i == self.menu_sel else "   "
+            text = self.font_med.render(prefix + opt, True, color)
+            self.screen.blit(text, (WIDTH//2 - text.get_width()//2, 300 + i * 55))
+
+        hint = self.font_tiny.render("Arrow Keys + ENTER", True, (100, 100, 100))
+        self.screen.blit(hint, (WIDTH//2 - hint.get_width()//2, HEIGHT - 30))
+
+    def draw_type_select(self):
+        self.screen.fill((20, 15, 10))
+        title = self.font_large.render("CHOOSE YOUR KERNEL!", True, (255, 230, 100))
+        self.screen.blit(title, (WIDTH//2 - title.get_width()//2, 40))
+
+        for i, kt in enumerate(KERNEL_TYPES):
+            x = WIDTH//2 - 300 + i * 300
+            y = 200
+
+            # Card background
+            selected = i == self.type_sel
+            card_color = (60, 50, 40) if not selected else (80, 70, 50)
+            border_color = kt["icon_color"] if selected else (100, 80, 60)
+            pygame.draw.rect(self.screen, card_color, (x - 100, y, 200, 350), 0, 12)
+            pygame.draw.rect(self.screen, border_color, (x - 100, y, 200, 350), 3 if selected else 1, 12)
+
+            # Kernel preview
+            preview_y = y + 80
+            pygame.draw.circle(self.screen, kt["color"], (x, preview_y), 35)
+            pygame.draw.circle(self.screen, tuple(min(255, c+50) for c in kt["color"]), (x, preview_y), 28)
+            # Eyes
+            pygame.draw.circle(self.screen, (255, 255, 255), (x - 8, preview_y - 5), 6)
+            pygame.draw.circle(self.screen, (255, 255, 255), (x + 8, preview_y - 5), 6)
+            pygame.draw.circle(self.screen, (0, 0, 0), (x - 8, preview_y - 5), 3)
+            pygame.draw.circle(self.screen, (0, 0, 0), (x + 8, preview_y - 5), 3)
+            # Smile
+            pygame.draw.arc(self.screen, (0, 0, 0), (x - 6, preview_y + 3, 12, 8), math.pi, 2*math.pi, 2)
+
+            # Ability name
+            name = self.font_med.render(kt["name"], True, kt["icon_color"])
+            self.screen.blit(name, (x - name.get_width()//2, y + 150))
+
+            # Description
+            desc = self.font_tiny.render(kt["desc"], True, (200, 200, 200))
+            self.screen.blit(desc, (x - desc.get_width()//2, y + 195))
+
+            # Cooldown info
+            cd_secs = kt["cooldown"] // 60
+            cd = self.font_tiny.render(f"Cooldown: {cd_secs}s", True, (150, 150, 150))
+            self.screen.blit(cd, (x - cd.get_width()//2, y + 220))
+
+            if selected:
+                arrow_y = y - 15 + int(math.sin(self.frame * 0.1) * 5)
+                pygame.draw.polygon(self.screen, (255, 255, 100),
+                                  [(x, arrow_y + 10), (x - 8, arrow_y), (x + 8, arrow_y)])
+
+        hint = self.font_small.render("LEFT/RIGHT to choose, ENTER to select", True, (150, 150, 150))
+        self.screen.blit(hint, (WIDTH//2 - hint.get_width()//2, HEIGHT - 50))
+
+    def draw_round_intro(self):
+        self.screen.fill((20, 15, 10))
+
+        enemy = ROUND_ENEMIES[self.round_num]
+
+        round_text = self.font_large.render(f"ROUND {self.round_num + 1}", True, (255, 200, 100))
+        self.screen.blit(round_text, (WIDTH//2 - round_text.get_width()//2, 100))
+
+        # Enemy preview
+        enemy_name = self.font_med.render(f"vs {enemy['name']}", True, enemy["color"])
+        self.screen.blit(enemy_name, (WIDTH//2 - enemy_name.get_width()//2, 200))
+
+        desc = self.font_small.render(enemy["desc"], True, (200, 200, 200))
+        self.screen.blit(desc, (WIDTH//2 - desc.get_width()//2, 260))
+
+        # Enemy icon (big)
+        pygame.draw.circle(self.screen, enemy["color"], (WIDTH//2, 370), 50)
+        pygame.draw.circle(self.screen, (255, 0, 0), (WIDTH//2 - 12, 365), 8)
+        pygame.draw.circle(self.screen, (255, 0, 0), (WIDTH//2 + 12, 365), 8)
+        pygame.draw.circle(self.screen, (200, 0, 0), (WIDTH//2 - 12, 365), 4)
+        pygame.draw.circle(self.screen, (200, 0, 0), (WIDTH//2 + 12, 365), 4)
+
+        # Stats
+        stats = self.font_tiny.render(f"Speed: {'*' * int(enemy['speed'])}  |  Fire Rate: {'*' * (6 - enemy['fire_rate']//20)}  |  21 kernels enter", True, (150, 150, 150))
+        self.screen.blit(stats, (WIDTH//2 - stats.get_width()//2, 450))
+
+        hint = self.font_small.render("Press ENTER to begin!", True, (255, 255, 100))
+        self.screen.blit(hint, (WIDTH//2 - hint.get_width()//2, HEIGHT - 60))
+
+    def draw_round_end(self):
+        self.screen.fill((20, 15, 10))
+
+        text = self.font_large.render("ROUND COMPLETE!", True, (255, 215, 0))
+        self.screen.blit(text, (WIDTH//2 - text.get_width()//2, 100))
+
+        player = self.get_player()
+        alive = sum(1 for k in self.kernels if k.alive)
+        popped = 21 - alive
+
+        stats = [
+            f"You survived Round {self.round_num + 1}!",
+            f"Kernels popped: {popped}/21",
+            f"Your HP remaining: {player.hp if player else 0}/{3}",
+            f"Rounds won: {self.rounds_won}/4",
+        ]
+        for i, s in enumerate(stats):
+            color = (200, 255, 200) if i == 0 else (200, 200, 200)
+            st = self.font_med.render(s, True, color)
+            self.screen.blit(st, (WIDTH//2 - st.get_width()//2, 220 + i * 50))
+
+        if self.round_num + 1 >= 4:
+            hint = self.font_small.render("Press ENTER for FINAL RESULTS!", True, (255, 255, 100))
+        else:
+            next_enemy = ROUND_ENEMIES[self.round_num + 1]["name"]
+            hint = self.font_small.render(f"Press ENTER for Round {self.round_num + 2} vs {next_enemy}!", True, (255, 255, 100))
+        self.screen.blit(hint, (WIDTH//2 - hint.get_width()//2, HEIGHT - 60))
+
+    def draw_game_over(self):
+        overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        overlay.fill((0, 0, 0, 180))
+        self.screen.blit(overlay, (0, 0))
+
+        text = self.font_large.render("YOU GOT POPPED!", True, (255, 80, 80))
+        self.screen.blit(text, (WIDTH//2 - text.get_width()//2, HEIGHT//2 - 80))
+
+        enemy_name = ROUND_ENEMIES[self.round_num]["name"]
+        reason = self.font_med.render(f"{enemy_name} got you in Round {self.round_num + 1}!", True, (255, 200, 100))
+        self.screen.blit(reason, (WIDTH//2 - reason.get_width()//2, HEIGHT//2 - 10))
+
+        stats = self.font_small.render(f"Rounds survived: {self.round_num}  |  Total pops seen: {self.total_pops}", True, (200, 200, 200))
+        self.screen.blit(stats, (WIDTH//2 - stats.get_width()//2, HEIGHT//2 + 40))
+
+        hint = self.font_small.render("Press ENTER to return to menu", True, (200, 200, 200))
+        self.screen.blit(hint, (WIDTH//2 - hint.get_width()//2, HEIGHT//2 + 90))
+
+    def draw_victory(self):
+        self.screen.fill((20, 15, 10))
+
+        # Confetti!
+        for i in range(30):
+            x = (self.frame * (0.5 + i * 0.3) + i * 40) % WIDTH
+            y = (self.frame * (1 + i * 0.2) + i * 30) % HEIGHT
+            color = [(255, 100, 100), (100, 255, 100), (100, 100, 255), (255, 255, 100)][i % 4]
+            pygame.draw.rect(self.screen, color, (int(x), int(y), 6, 6))
+
+        text = self.font_large.render("CHAMPION!", True, (255, 215, 0))
+        self.screen.blit(text, (WIDTH//2 - text.get_width()//2, 100))
+
+        sub = self.font_med.render("You survived all 4 rounds!", True, (200, 255, 200))
+        self.screen.blit(sub, (WIDTH//2 - sub.get_width()//2, 200))
+
+        # Big kernel celebration
+        kx, ky = WIDTH//2, 320
+        bounce = abs(math.sin(self.frame * 0.08)) * 15
+        pygame.draw.circle(self.screen, (255, 230, 100), (kx, int(ky - bounce)), 45)
+        pygame.draw.circle(self.screen, (255, 245, 170), (kx, int(ky - bounce)), 35)
+        pygame.draw.circle(self.screen, (255, 255, 255), (kx - 12, int(ky - bounce - 8)), 8)
+        pygame.draw.circle(self.screen, (255, 255, 255), (kx + 12, int(ky - bounce - 8)), 8)
+        pygame.draw.circle(self.screen, (0, 0, 0), (kx - 12, int(ky - bounce - 8)), 4)
+        pygame.draw.circle(self.screen, (0, 0, 0), (kx + 12, int(ky - bounce - 8)), 4)
+        # Big smile
+        pygame.draw.arc(self.screen, (0, 0, 0), (kx - 12, int(ky - bounce + 5), 24, 14), math.pi, 2*math.pi, 2)
+        # Crown!
+        crown_y = int(ky - bounce - 50)
+        pts = [(kx-15, crown_y+12), (kx-12, crown_y), (kx-4, crown_y+8),
+               (kx, crown_y-5), (kx+4, crown_y+8), (kx+12, crown_y), (kx+15, crown_y+12)]
+        pygame.draw.polygon(self.screen, (255, 215, 0), pts)
+
+        stats = self.font_med.render(f"Rounds won: {self.rounds_won}/4  |  Total pops: {self.total_pops}", True, (200, 200, 200))
+        self.screen.blit(stats, (WIDTH//2 - stats.get_width()//2, 420))
+
+        hint = self.font_small.render("Press ENTER to return to menu", True, (200, 200, 200))
+        self.screen.blit(hint, (WIDTH//2 - hint.get_width()//2, HEIGHT - 60))
+
+
+# ============================================================
+# MAIN
+# ============================================================
+if __name__ == "__main__":
+    game = PopcornGame()
+    game.run()
