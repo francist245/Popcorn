@@ -40,16 +40,20 @@ KERNEL_TYPES = [
 ROUND_ENEMIES = [
     {"name": "BUTTER", "color": (255, 220, 80), "desc": "Slippery and deadly!",
      "speed": 2.2, "fire_rate": 70, "proj_speed": 4.5, "proj_color": (255, 230, 100),
-     "size": 30, "proj_size": 8},
+     "size": 30, "proj_size": 8, "ability_cooldown": 360,
+     "ability_name": "BUTTER BOMB", "ability_desc": "Creates huge slippery zones!"},
     {"name": "SALT", "color": (230, 230, 240), "desc": "Showers you with crystals!",
      "speed": 3.0, "fire_rate": 25, "proj_speed": 5.5, "proj_color": (240, 240, 255),
-     "size": 25, "proj_size": 5},
+     "size": 25, "proj_size": 5, "ability_cooldown": 300,
+     "ability_name": "SALT RING", "ability_desc": "Traps kernels in closing rings!"},
     {"name": "FIRE", "color": (255, 80, 20), "desc": "Burns everything in its path!",
      "speed": 2.8, "fire_rate": 40, "proj_speed": 6.0, "proj_color": (255, 120, 30),
-     "size": 35, "proj_size": 10},
+     "size": 35, "proj_size": 10, "ability_cooldown": 420,
+     "ability_name": "INFERNO", "ability_desc": "Charges up a massive fire blast!"},
     {"name": "MICROWAVE", "color": (150, 255, 150), "desc": "Radiation waves everywhere!",
      "speed": 1.5, "fire_rate": 90, "proj_speed": 3.0, "proj_color": (100, 255, 100),
-     "size": 45, "proj_size": 15},
+     "size": 45, "proj_size": 15, "ability_cooldown": 480,
+     "ability_name": "MAGNETIZE", "ability_desc": "Pulls all kernels toward it!"},
 ]
 
 AI_NAMES = [
@@ -984,9 +988,30 @@ class RoundEnemy:
         self.name = enemy_type["name"]
         self.warning_flash = 0
 
+        # === BOSS ABILITIES ===
+        self.ability_timer = 0
+        self.ability_cooldown = enemy_type.get("ability_cooldown", 300)
+        self.ability_active = False
+        self.ability_duration = 0
+
+        # Butter: slippery trail zones
+        self.butter_trails = []  # list of {x, y, radius, life}
+
+        # Salt: ring trap
+        self.salt_rings = []  # list of {x, y, radius, life, closing}
+
+        # Fire: burning trail
+        self.fire_trail = []  # list of {x, y, life, radius}
+
+        # Microwave: magnetize pull
+        self.magnetize_active = False
+        self.magnetize_timer = 0
+        self.nuke_charge = 0  # charging up nuke pulse
+
     def update(self):
         self.anim_frame += 1
         self.fire_timer += 1
+        self.ability_timer += 1
 
         # Wander around arena menacingly
         self.wander_timer -= 1
@@ -1003,12 +1028,117 @@ class RoundEnemy:
             self.y += (dy / dist) * self.speed
             self.direction = math.atan2(dy, dx)
 
+        # === UPDATE ABILITY ZONES ===
+        # Butter trails decay
+        for bt in self.butter_trails[:]:
+            bt["life"] -= 1
+            if bt["life"] <= 0:
+                self.butter_trails.remove(bt)
+
+        # Fire trail — leave burning patches
+        if self.name == "FIRE" and self.anim_frame % 8 == 0:
+            self.fire_trail.append({"x": self.x, "y": self.y, "life": 180, "radius": 20})
+        for ft in self.fire_trail[:]:
+            ft["life"] -= 1
+            if ft["life"] <= 0:
+                self.fire_trail.remove(ft)
+
+        # Butter — leave slippery patches periodically
+        if self.name == "BUTTER" and self.anim_frame % 30 == 0:
+            self.butter_trails.append({"x": self.x, "y": self.y, "radius": 35, "life": 300})
+
+        # Salt rings close in
+        for sr in self.salt_rings[:]:
+            sr["life"] -= 1
+            if sr["closing"]:
+                sr["radius"] = max(15, sr["radius"] - 0.5)
+            if sr["life"] <= 0:
+                self.salt_rings.remove(sr)
+
+        # Microwave magnetize timer
+        if self.magnetize_active:
+            self.magnetize_timer -= 1
+            if self.magnetize_timer <= 0:
+                self.magnetize_active = False
+
+        # Nuke charge
+        if self.nuke_charge > 0:
+            self.nuke_charge -= 1
+
     def should_fire(self):
         if self.fire_timer >= self.fire_rate:
             self.fire_timer = 0
             self.warning_flash = 8
             return True
         return False
+
+    def should_use_ability(self):
+        """Check if boss should use special ability."""
+        if self.ability_timer >= self.ability_cooldown:
+            self.ability_timer = 0
+            return True
+        return False
+
+    def use_ability(self, kernels, game_particles, game_shockwaves):
+        """Execute boss special ability! Returns list of new projectiles."""
+        projs = []
+        alive_kernels = [k for k in kernels if k.alive]
+        if not alive_kernels:
+            return projs
+
+        if self.name == "BUTTER":
+            # BUTTER BOMB — big splash that creates a huge slippery zone
+            target = random.choice(alive_kernels)
+            self.butter_trails.append({
+                "x": target.x, "y": target.y, "radius": 70, "life": 420
+            })
+            # Visual: shockwave at target
+            game_shockwaves.append({
+                "x": target.x, "y": target.y,
+                "radius": 5, "max_radius": 80,
+                "color": (255, 220, 80), "alpha": 180
+            })
+            # Splash projectiles outward from impact
+            for i in range(6):
+                angle = i * math.pi / 3
+                projs.append(Projectile(target.x, target.y,
+                    math.cos(angle), math.sin(angle),
+                    3.0, (255, 230, 100), 6, "BUTTER"))
+
+        elif self.name == "SALT":
+            # SALT RING TRAP — encircles a kernel with closing ring of salt
+            target = random.choice(alive_kernels)
+            self.salt_rings.append({
+                "x": target.x, "y": target.y,
+                "radius": 80, "life": 240, "closing": True
+            })
+            # Also creates a burst when the ring appears
+            for i in range(8):
+                angle = i * math.pi / 4
+                px = target.x + math.cos(angle) * 80
+                py = target.y + math.sin(angle) * 80
+                game_particles.append({
+                    "x": px, "y": py, "dx": 0, "dy": -0.5,
+                    "life": 30, "color": (230, 230, 255), "size": 3
+                })
+
+        elif self.name == "FIRE":
+            # INFERNO — charges up then explodes in massive fire ring
+            self.nuke_charge = 60  # 1 second charge-up
+            # After charge, create_projectiles handles the burst (checked in game loop)
+
+        elif self.name == "MICROWAVE":
+            # MAGNETIZE — pulls all kernels toward microwave for 3 seconds
+            self.magnetize_active = True
+            self.magnetize_timer = 180  # 3 seconds
+            # Visual pulse
+            game_shockwaves.append({
+                "x": self.x, "y": self.y,
+                "radius": 200, "max_radius": 200,
+                "color": (100, 255, 100), "alpha": 100
+            })
+
+        return projs
 
     def create_projectiles(self, kernels):
         """Fire projectiles at alive kernels."""
@@ -1037,7 +1167,15 @@ class RoundEnemy:
                 projs.append(Projectile(self.x, self.y, math.cos(angle), math.sin(angle),
                             et["proj_speed"], et["proj_color"], et["proj_size"], self.name))
         elif self.name == "FIRE":
-            # Ring of fire! 8 projectiles in all directions
+            # Check if inferno is charged
+            if self.nuke_charge == 1:
+                # INFERNO BLAST! 16 projectiles in all directions + fast
+                for i in range(16):
+                    angle = i * math.pi / 8
+                    projs.append(Projectile(self.x, self.y, math.cos(angle), math.sin(angle),
+                                8.0, (255, 50, 0), 12, "FIRE"))
+                # Also normal ring
+            # Normal ring of fire
             for i in range(8):
                 angle = i * math.pi / 4 + self.anim_frame * 0.02
                 projs.append(Projectile(self.x, self.y, math.cos(angle), math.sin(angle),
@@ -1050,6 +1188,54 @@ class RoundEnemy:
                             et["proj_speed"], et["proj_color"], et["proj_size"], self.name))
 
         return projs
+
+    def apply_zone_effects(self, kernels):
+        """Apply ongoing zone effects to kernels (called each frame)."""
+        for kernel in kernels:
+            if not kernel.alive:
+                continue
+
+            # BUTTER — slow kernels in butter zones
+            for bt in self.butter_trails:
+                dist = math.sqrt((kernel.x - bt["x"])**2 + (kernel.y - bt["y"])**2)
+                if dist < bt["radius"]:
+                    # Slow down! Butter is slippery
+                    kernel.x += random.uniform(-0.5, 0.5)
+                    kernel.y += random.uniform(-0.5, 0.5)
+
+            # SALT RINGS — damage kernels touching the ring edge
+            for sr in self.salt_rings:
+                dist = math.sqrt((kernel.x - sr["x"])**2 + (kernel.y - sr["y"])**2)
+                ring_r = sr["radius"]
+                # If kernel is near the ring edge (within 10px), push them inward
+                if abs(dist - ring_r) < 12:
+                    # Push toward center
+                    push_dx = sr["x"] - kernel.x
+                    push_dy = sr["y"] - kernel.y
+                    push_dist = math.sqrt(push_dx**2 + push_dy**2)
+                    if push_dist > 0:
+                        kernel.x += (push_dx / push_dist) * 1.5
+                        kernel.y += (push_dy / push_dist) * 1.5
+
+            # FIRE — damage kernels in fire trail
+            for ft in self.fire_trail:
+                dist = math.sqrt((kernel.x - ft["x"])**2 + (kernel.y - ft["y"])**2)
+                if dist < ft["radius"] and self.anim_frame % 60 == 0:
+                    # Burn damage every second
+                    kernel.take_hit(
+                        (kernel.x - ft["x"]) / max(1, dist),
+                        (kernel.y - ft["y"]) / max(1, dist)
+                    )
+
+            # MICROWAVE — magnetize pulls kernels toward microwave
+            if self.magnetize_active:
+                dist = math.sqrt((kernel.x - self.x)**2 + (kernel.y - self.y)**2)
+                if dist > 30:  # Don't pull if already very close
+                    pull_strength = 1.5
+                    pull_dx = (self.x - kernel.x) / dist * pull_strength
+                    pull_dy = (self.y - kernel.y) / dist * pull_strength
+                    kernel.x += pull_dx
+                    kernel.y += pull_dy
 
     def draw(self, surface, frame):
         x, y = int(self.x), int(self.y)
@@ -1241,6 +1427,7 @@ class PopcornGame:
         self.kill_feed = []
         self.countdown = 0
         self._go_flash = 0
+        self._ability_announce = None
         self.round_timer = 0
         self.screen_shake = 0
         self.shake_intensity = 0
@@ -1427,6 +1614,19 @@ class PopcornGame:
             if self.enemy.should_fire():
                 new_projs = self.enemy.create_projectiles(self.kernels)
                 self.projectiles.extend(new_projs)
+            # Boss ability!
+            if self.enemy.should_use_ability():
+                ability_projs = self.enemy.use_ability(
+                    self.kernels, self.particles, self.shockwaves)
+                self.projectiles.extend(ability_projs)
+                # Show ability name on screen
+                self._ability_announce = {
+                    "text": self.enemy.type.get("ability_name", "ABILITY!"),
+                    "timer": 90,
+                    "color": self.enemy.type["color"]
+                }
+            # Apply ongoing zone effects (butter slow, fire burn, magnet pull, salt push)
+            self.enemy.apply_zone_effects(self.kernels)
 
         # Update projectiles
         for p in self.projectiles[:]:
@@ -1589,6 +1789,90 @@ class PopcornGame:
                            (self.arena[0] + sx, gy + sy),
                            (self.arena[0] + self.arena[2] + sx, gy + sy), 1)
 
+        # === DRAW BOSS ABILITY ZONES ===
+        if self.enemy:
+            # Butter slippery zones (yellow puddles)
+            for bt in self.enemy.butter_trails:
+                r = int(bt["radius"])
+                zone_surf = pygame.Surface((r*2+4, r*2+4), pygame.SRCALPHA)
+                alpha = min(60, bt["life"] // 3)
+                pygame.draw.circle(zone_surf, (255, 220, 80, alpha), (r+2, r+2), r)
+                # Ripple rings
+                ripple = (self.frame + int(bt["x"])) % 40
+                if ripple < 30:
+                    pygame.draw.circle(zone_surf, (255, 240, 120, alpha//2), (r+2, r+2), r - ripple, 1)
+                self.screen.blit(zone_surf, (int(bt["x"]) + sx - r - 2, int(bt["y"]) + sy - r - 2))
+                # "SLIPPERY!" text
+                if bt["life"] > 200:
+                    font = pygame.font.Font(None, 14)
+                    slip_text = font.render("SLIPPERY!", True, (255, 230, 100))
+                    self.screen.blit(slip_text, (int(bt["x"]) + sx - slip_text.get_width()//2,
+                                                int(bt["y"]) + sy - 6))
+
+            # Salt rings (closing crystal circles)
+            for sr in self.enemy.salt_rings:
+                r = int(sr["radius"])
+                ring_alpha = min(180, sr["life"])
+                ring_surf = pygame.Surface((r*2+8, r*2+8), pygame.SRCALPHA)
+                # Ring of salt crystals
+                pygame.draw.circle(ring_surf, (230, 230, 255, ring_alpha), (r+4, r+4), r, 4)
+                # Inner danger fill
+                inner_alpha = max(0, min(40, 60 - sr["radius"] // 2))
+                pygame.draw.circle(ring_surf, (255, 200, 200, inner_alpha), (r+4, r+4), r)
+                self.screen.blit(ring_surf, (int(sr["x"]) + sx - r - 4, int(sr["y"]) + sy - r - 4))
+                # Crystal sparkles on ring
+                for i in range(8):
+                    a = i * math.pi / 4 + self.frame * 0.02
+                    cx = int(sr["x"]) + sx + int(math.cos(a) * r)
+                    cy = int(sr["y"]) + sy + int(math.sin(a) * r)
+                    pygame.draw.rect(self.screen, (240, 240, 255), (cx-2, cy-2, 4, 4))
+
+            # Fire trail (burning patches on ground)
+            for ft in self.enemy.fire_trail:
+                r = int(ft["radius"])
+                fire_alpha = min(80, ft["life"] // 2)
+                fire_surf = pygame.Surface((r*2+4, r*2+4), pygame.SRCALPHA)
+                pygame.draw.circle(fire_surf, (255, 60, 0, fire_alpha), (r+2, r+2), r)
+                pygame.draw.circle(fire_surf, (255, 150, 0, fire_alpha//2), (r+2, r+2), r - 5)
+                self.screen.blit(fire_surf, (int(ft["x"]) + sx - r - 2, int(ft["y"]) + sy - r - 2))
+                # Small flickering flames
+                if ft["life"] > 30:
+                    for i in range(3):
+                        fx = int(ft["x"]) + sx + random.randint(-r//2, r//2)
+                        fy = int(ft["y"]) + sy + random.randint(-r//2, r//2)
+                        pygame.draw.circle(self.screen, (255, 200, 50), (fx, fy), 2)
+
+            # Microwave magnetize effect (pull lines toward microwave)
+            if self.enemy.magnetize_active:
+                for kernel in self.kernels:
+                    if kernel.alive:
+                        # Draw pull line from kernel to microwave
+                        kx, ky = int(kernel.x) + sx, int(kernel.y) + sy
+                        ex, ey = int(self.enemy.x) + sx, int(self.enemy.y) + sy
+                        # Dashed line
+                        pulse = (self.frame % 10) / 10.0
+                        line_color = (100, 255, 100)
+                        for t in range(5):
+                            t_frac = (t + pulse) / 5.0
+                            lx = int(kx + (ex - kx) * t_frac)
+                            ly = int(ky + (ey - ky) * t_frac)
+                            pygame.draw.circle(self.screen, line_color, (lx, ly), 2)
+
+            # Nuke charge-up visual (fire boss glowing)
+            if self.enemy.nuke_charge > 0:
+                charge_pct = 1.0 - (self.enemy.nuke_charge / 60.0)
+                charge_r = int(30 + charge_pct * 50)
+                charge_surf = pygame.Surface((charge_r*2+4, charge_r*2+4), pygame.SRCALPHA)
+                charge_alpha = int(100 * charge_pct)
+                pygame.draw.circle(charge_surf, (255, 50, 0, charge_alpha), (charge_r+2, charge_r+2), charge_r)
+                self.screen.blit(charge_surf, (int(self.enemy.x) + sx - charge_r - 2,
+                                              int(self.enemy.y) + sy - charge_r - 2))
+                # Warning text
+                font = pygame.font.Font(None, 24)
+                warn = font.render("CHARGING INFERNO!", True, (255, 80, 30))
+                self.screen.blit(warn, (int(self.enemy.x) + sx - warn.get_width()//2,
+                                       int(self.enemy.y) + sy - 50))
+
         # Draw projectiles
         for p in self.projectiles:
             p.draw(self.screen)
@@ -1669,6 +1953,24 @@ class PopcornGame:
             go_text = go_font.render("GO!", True, (50, 255, 100))
             go_alpha = int(self._go_flash * 8)
             self.screen.blit(go_text, (WIDTH//2 - go_text.get_width()//2, HEIGHT//2 - go_text.get_height()//2))
+
+        # Boss ability announcement
+        if self._ability_announce and self._ability_announce["timer"] > 0:
+            self._ability_announce["timer"] -= 1
+            t = self._ability_announce["timer"]
+            if t > 60:
+                # Slide in
+                scale = 1.2
+            else:
+                scale = 1.0 + t / 60.0 * 0.3
+            ab_font = pygame.font.Font(None, int(36 * scale))
+            ab_text = ab_font.render(self._ability_announce["text"], True, self._ability_announce["color"])
+            ab_y = HEIGHT//2 - 100 + (90 - t) * 0.3
+            # Dark backing
+            backing = pygame.Surface((ab_text.get_width() + 20, ab_text.get_height() + 10), pygame.SRCALPHA)
+            backing.fill((0, 0, 0, min(150, t * 3)))
+            self.screen.blit(backing, (WIDTH//2 - backing.get_width()//2, int(ab_y) - 5))
+            self.screen.blit(ab_text, (WIDTH//2 - ab_text.get_width()//2, int(ab_y)))
 
     def draw_hud(self):
         # Top bar
