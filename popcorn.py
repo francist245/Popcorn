@@ -309,6 +309,37 @@ class Projectile:
         self.life -= 1
 
     def draw(self, surface):
+        # Special butter bomb drawing
+        if getattr(self, 'is_bomb', False):
+            x, y = int(self.x), int(self.y)
+            s = self.size
+            # Big wobbling butter glob
+            wobble = math.sin(self.life * 0.2) * 3
+            # Shadow
+            shadow_surf = pygame.Surface((s*2+8, 10), pygame.SRCALPHA)
+            pygame.draw.ellipse(shadow_surf, (0, 0, 0, 40), (0, 0, s*2+8, 10))
+            surface.blit(shadow_surf, (x - s - 4, y + s + 2))
+            # Outer glow
+            glow_r = s + 10
+            glow_surf = pygame.Surface((glow_r*2+4, glow_r*2+4), pygame.SRCALPHA)
+            pygame.draw.circle(glow_surf, (255, 200, 0, 50), (glow_r+2, glow_r+2), glow_r)
+            surface.blit(glow_surf, (x - glow_r - 2, y - glow_r - 2))
+            # Main body (round butter glob)
+            pygame.draw.circle(surface, (255, 210, 40), (x, y), s + int(wobble))
+            pygame.draw.circle(surface, (255, 240, 100), (x, y), s - 4 + int(wobble))
+            # Shiny highlight
+            pygame.draw.circle(surface, (255, 255, 200), (x - s//3, y - s//3), 4)
+            pygame.draw.circle(surface, (255, 255, 255), (x - s//3, y - s//3), 2)
+            # "BOMB" text above
+            font = pygame.font.Font(None, 16)
+            bomb_text = font.render("BOMB!", True, (255, 80, 80))
+            surface.blit(bomb_text, (x - bomb_text.get_width()//2, y - s - 14))
+            # Drip trail
+            for i, (tx, ty) in enumerate(self.trail):
+                drip_r = max(2, int(6 * (i+1) / len(self.trail))) if self.trail else 2
+                pygame.draw.circle(surface, (255, 220, 60), (int(tx), int(ty)), drip_r)
+            return
+
         # Trail with sparkles
         for i, (tx, ty) in enumerate(self.trail):
             alpha = (i + 1) / len(self.trail)
@@ -1087,23 +1118,19 @@ class RoundEnemy:
             return projs
 
         if self.name == "BUTTER":
-            # BUTTER BOMB — big splash that creates a huge slippery zone
+            # BUTTER BOMB — launches a BIG slow projectile at a kernel
             target = random.choice(alive_kernels)
-            self.butter_trails.append({
-                "x": target.x, "y": target.y, "radius": 70, "life": 420
-            })
-            # Visual: shockwave at target
-            game_shockwaves.append({
-                "x": target.x, "y": target.y,
-                "radius": 5, "max_radius": 80,
-                "color": (255, 220, 80), "alpha": 180
-            })
-            # Splash projectiles outward from impact
-            for i in range(6):
-                angle = i * math.pi / 3
-                projs.append(Projectile(target.x, target.y,
-                    math.cos(angle), math.sin(angle),
-                    3.0, (255, 230, 100), 6, "BUTTER"))
+            dx = target.x - self.x
+            dy = target.y - self.y
+            dist = math.sqrt(dx*dx + dy*dy)
+            if dist > 0:
+                bomb = Projectile(self.x, self.y, dx/dist, dy/dist,
+                    3.5, (255, 200, 0), 18, "BUTTER_BOMB")
+                bomb.is_bomb = True
+                bomb.bomb_target_x = target.x
+                bomb.bomb_target_y = target.y
+                bomb.life = 300
+                projs.append(bomb)
 
         elif self.name == "SALT":
             # SALT RING TRAP — encircles a kernel with closing ring of salt
@@ -1635,6 +1662,9 @@ class PopcornGame:
             if (p.x < self.arena[0] - 20 or p.x > self.arena[0] + self.arena[2] + 20 or
                 p.y < self.arena[1] - 20 or p.y > self.arena[1] + self.arena[3] + 20 or
                 p.life <= 0):
+                # Butter bomb detonates even when it expires
+                if getattr(p, 'is_bomb', False):
+                    self._detonate_butter_bomb(p)
                 self.projectiles.remove(p)
                 continue
 
@@ -1644,6 +1674,12 @@ class PopcornGame:
                     continue
                 dist = math.sqrt((p.x - kernel.x)**2 + (p.y - kernel.y)**2)
                 if dist < kernel.size + p.size:
+                    # BUTTER BOMB splash on impact — doesn't deal direct damage!
+                    if getattr(p, 'is_bomb', False):
+                        self._detonate_butter_bomb(p)
+                        if p in self.projectiles:
+                            self.projectiles.remove(p)
+                        break
                     popped = kernel.take_hit(p.dx, p.dy)
                     if popped:
                         kernel.alive = False
@@ -1764,6 +1800,39 @@ class PopcornGame:
             self.draw_game_over()
         elif self.state == "victory":
             self.draw_victory()
+
+    def _detonate_butter_bomb(self, proj):
+        """Butter bomb splashes — creates slippery zone + splash projectiles."""
+        if self.enemy:
+            self.enemy.butter_trails.append({
+                "x": proj.x, "y": proj.y, "radius": 70, "life": 420
+            })
+        # Shockwave
+        self.shockwaves.append({
+            "x": proj.x, "y": proj.y,
+            "radius": 5, "max_radius": 80,
+            "color": (255, 220, 80), "alpha": 180
+        })
+        # Splash particles
+        for i in range(10):
+            angle = random.uniform(0, math.pi * 2)
+            spd = random.uniform(1.5, 4.0)
+            self.particles.append({
+                "x": proj.x, "y": proj.y,
+                "dx": math.cos(angle) * spd,
+                "dy": math.sin(angle) * spd,
+                "life": 30, "color": (255, 230, 80), "size": 4
+            })
+        # Small splash projectiles outward (slow, small — NOT one-hit killers)
+        for i in range(6):
+            angle = i * math.pi / 3
+            splash = Projectile(proj.x, proj.y,
+                math.cos(angle), math.sin(angle),
+                2.5, (255, 230, 100), 4, "BUTTER")
+            splash.life = 90  # Short range
+            self.projectiles.append(splash)
+        self.screen_shake = 8
+        self.shake_intensity = 6
 
     def draw_game(self):
         self.screen.fill(COL_BG)
