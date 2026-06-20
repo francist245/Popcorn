@@ -72,12 +72,25 @@ class MusicGenerator:
         buf = bytearray(num_samples * 4)
         period = self.sample_rate / freq if freq > 0 else self.sample_rate
         for i in range(num_samples):
+            t = i / self.sample_rate
             if wave_type == "square":
                 val = int(32767 * volume) if (i % int(period)) < (period / 2) else int(-32767 * volume)
             elif wave_type == "saw":
                 val = int(32767 * volume * (2 * (i % int(period)) / period - 1))
-            else:
+            elif wave_type == "triangle":
+                phase = (i % int(period)) / period
+                val = int(32767 * volume * (4 * abs(phase - 0.5) - 1))
+            elif wave_type == "noise":
+                val = int(32767 * volume * (random.random() * 2 - 1))
+            elif wave_type == "pulse25":
+                val = int(32767 * volume) if (i % int(period)) < (period * 0.25) else int(-32767 * volume * 0.3)
+            else:  # sine
                 val = int(32767 * volume * math.sin(2 * math.pi * freq * i / self.sample_rate))
+            # Apply envelope (attack/decay)
+            if i < 200:
+                val = int(val * i / 200)  # quick attack
+            elif i > num_samples - 400:
+                val = int(val * (num_samples - i) / 400)  # release
             lo = val & 0xFF
             hi = (val >> 8) & 0xFF
             buf[i*4] = lo
@@ -86,83 +99,177 @@ class MusicGenerator:
             buf[i*4+3] = hi
         return pygame.mixer.Sound(buffer=bytes(buf))
 
+    def _mix_layers(self, layers):
+        """Mix multiple note sequences into one sound buffer."""
+        # Each layer: list of (Sound, start_time_seconds)
+        if not layers:
+            return pygame.mixer.Sound(buffer=bytes(4))
+        # Find total duration
+        max_end = 0
+        for sound, start in layers:
+            max_end = max(max_end, start + sound.get_length())
+        total_samples = int(max_end * self.sample_rate)
+        buf = bytearray(total_samples * 4)
+
+        for sound, start in layers:
+            raw = sound.get_raw()
+            offset = int(start * self.sample_rate) * 4
+            for j in range(len(raw)):
+                idx = offset + j
+                if idx >= len(buf):
+                    break
+                # Proper mixing: signed addition with clamping
+                existing = buf[idx]
+                new_val = raw[j]
+                mixed = existing + new_val
+                buf[idx] = min(255, mixed)
+
+        return pygame.mixer.Sound(buffer=bytes(buf))
+
     def generate_battle_music(self):
-        """Intense battle music — fast, aggressive!"""
-        bpm = 180
+        """INTENSE multi-layered battle music — drums, bass, lead, arpeggios!"""
+        bpm = 175
         beat = 60.0 / bpm
-        sounds = []
+        layers = []
+        time_pos = 0
 
-        # Aggressive melody
-        melody = [
-            (220, 0.5), (277, 0.5), (330, 0.5), (440, 0.5),
-            (392, 0.25), (330, 0.25), (277, 0.5), (220, 0.5),
-            (330, 0.5), (392, 0.5), (440, 1.0),
-            (523, 0.5), (440, 0.5), (392, 0.5), (330, 0.5),
-            (277, 0.25), (220, 0.25), (277, 0.5), (330, 1.0),
+        # === DRUM TRACK (driving 4-on-the-floor with fills) ===
+        kick_pattern = [1,0,0,0, 1,0,0,0, 1,0,0,0, 1,0,1,0,
+                        1,0,0,0, 1,0,0,0, 1,0,0,0, 1,1,0,1]
+        hat_pattern =  [1,1,1,1, 1,1,1,1, 1,1,1,1, 1,1,1,1,
+                        1,1,1,1, 1,1,1,1, 1,0,1,1, 1,1,1,1]
+        snare_pattern =[0,0,0,0, 1,0,0,0, 0,0,0,0, 1,0,0,0,
+                        0,0,0,0, 1,0,0,0, 0,0,0,0, 1,0,0,1]
+
+        for i, k in enumerate(kick_pattern):
+            t = i * beat * 0.25
+            if k:
+                layers.append((self.generate_wave(55, beat*0.2, 0.28, "square"), t))
+            if i < len(hat_pattern) and hat_pattern[i]:
+                layers.append((self.generate_wave(random.randint(800, 1200), beat*0.05, 0.08, "noise"), t))
+            if i < len(snare_pattern) and snare_pattern[i]:
+                layers.append((self.generate_wave(200, beat*0.1, 0.18, "noise"), t))
+
+        # === BASS LINE (aggressive saw-wave with movement) ===
+        bass_notes = [
+            (110, 2), (110, 1), (82, 1), (110, 1), (138, 1), (110, 1), (82, 1),
+            (110, 2), (146, 1), (138, 1), (110, 1), (82, 1), (73, 1), (82, 1),
         ]
-        for freq, dur in melody:
-            sounds.append(self.generate_wave(freq, dur * beat, 0.18, "square"))
+        bass_t = 0
+        for freq, beats in bass_notes:
+            dur = beats * beat * 0.9
+            layers.append((self.generate_wave(freq, dur, 0.20, "saw"), bass_t))
+            bass_t += beats * beat
 
-        # Driving bass
-        bass = [
-            (110, 0.5), (110, 0.5), (138, 0.5), (110, 0.5),
-            (82, 0.5), (82, 0.5), (110, 0.5), (138, 0.5),
-            (110, 1.0), (82, 0.5), (110, 0.5),
-            (138, 0.5), (110, 0.5), (82, 1.0),
+        # === LEAD MELODY (pulse wave — retro & catchy) ===
+        lead_notes = [
+            (440, 1), (523, 0.5), (587, 0.5), (659, 1), (587, 0.5), (523, 0.5),
+            (440, 1), (392, 0.5), (440, 0.5), (523, 2),
+            (587, 1), (659, 0.5), (784, 0.5), (659, 1), (587, 0.5), (523, 0.5),
+            (440, 1), (523, 0.5), (440, 0.5), (392, 2),
         ]
-        for freq, dur in bass:
-            sounds.append(self.generate_wave(freq, dur * beat, 0.22, "saw"))
+        lead_t = 0
+        for freq, beats in lead_notes:
+            dur = beats * beat * 0.85
+            layers.append((self.generate_wave(freq, dur, 0.14, "pulse25"), lead_t))
+            lead_t += beats * beat
 
-        # Fast percussion
-        for _ in range(32):
-            sounds.append(self.generate_wave(random.randint(100, 300), beat * 0.25, 0.15, "square"))
+        # === ARPEGGIOS (fast triangles for energy) ===
+        arp_notes = [220, 277, 330, 440, 330, 277, 220, 165,
+                     220, 330, 392, 440, 523, 440, 392, 330]
+        arp_t = 0
+        for note in arp_notes:
+            layers.append((self.generate_wave(note, beat*0.2, 0.08, "triangle"), arp_t))
+            arp_t += beat * 0.25
 
-        total_samples = sum(s.get_length() * self.sample_rate for s in sounds)
-        duration = sum(s.get_length() for s in sounds) / 3  # overlap layers
-        buf = bytearray(int(duration * self.sample_rate * 4))
-        offset = 0
-        for s in sounds:
-            raw = s.get_raw()
-            end = min(offset + len(raw), len(buf))
-            for j in range(offset, end):
-                buf[j] = min(255, buf[j] + raw[j - offset] // 3)
-            offset += len(raw) // 3
+        # === POWER CHORD STABS (every 4 beats) ===
+        chord_times = [0, 4*beat, 8*beat, 12*beat]
+        for ct in chord_times:
+            layers.append((self.generate_wave(110, beat*0.15, 0.12, "saw"), ct))
+            layers.append((self.generate_wave(138, beat*0.15, 0.10, "saw"), ct))
+            layers.append((self.generate_wave(165, beat*0.15, 0.08, "saw"), ct))
 
-        return pygame.mixer.Sound(buffer=bytes(buf[:len(buf)]))
+        return self._mix_layers(layers)
 
     def generate_menu_music(self):
-        bpm = 100
+        """Chill menu theme — ambient pads with gentle melody."""
+        bpm = 90
         beat = 60.0 / bpm
-        notes = [(262, 1), (330, 1), (392, 1), (523, 2), (392, 1), (330, 1), (262, 2)]
-        sounds = []
-        for freq, dur in notes:
-            sounds.append(self.generate_wave(freq, dur * beat, 0.12, "sine"))
-        total = int(sum(s.get_length() for s in sounds) * self.sample_rate * 4)
-        buf = bytearray(total)
-        offset = 0
-        for s in sounds:
-            raw = s.get_raw()
-            for j in range(min(len(raw), len(buf) - offset)):
-                buf[offset + j] = raw[j]
-            offset += len(raw)
-        return pygame.mixer.Sound(buffer=bytes(buf))
+        layers = []
+
+        # Pad chords (soft sine waves)
+        pad_chords = [(262, 392, 523), (294, 440, 587), (330, 494, 659), (262, 392, 523)]
+        pad_t = 0
+        for chord in pad_chords:
+            for freq in chord:
+                layers.append((self.generate_wave(freq, beat*3.5, 0.06, "sine"), pad_t))
+            pad_t += beat * 4
+
+        # Gentle melody
+        melody = [(523, 1), (587, 1), (659, 2), (587, 1), (523, 1), (494, 2),
+                  (440, 1), (523, 1), (587, 2), (523, 1), (494, 1), (440, 2)]
+        mel_t = beat * 2
+        for freq, beats in melody:
+            layers.append((self.generate_wave(freq, beats*beat*0.8, 0.09, "triangle"), mel_t))
+            mel_t += beats * beat
+
+        return self._mix_layers(layers)
 
     def generate_victory_music(self):
-        bpm = 140
+        """Triumphant victory fanfare!"""
+        bpm = 150
         beat = 60.0 / bpm
-        notes = [(523, 0.5), (659, 0.5), (784, 0.5), (1047, 1.5)]
-        sounds = []
-        for freq, dur in notes:
-            sounds.append(self.generate_wave(freq, dur * beat, 0.15, "square"))
-        total = int(sum(s.get_length() for s in sounds) * self.sample_rate * 4)
-        buf = bytearray(total)
-        offset = 0
-        for s in sounds:
-            raw = s.get_raw()
-            for j in range(min(len(raw), len(buf) - offset)):
-                buf[offset + j] = raw[j]
-            offset += len(raw)
-        return pygame.mixer.Sound(buffer=bytes(buf))
+        layers = []
+
+        # Fanfare melody (bold square wave)
+        fanfare = [(523, 0.5), (523, 0.25), (523, 0.25), (659, 0.5), (784, 0.5),
+                   (1047, 1.5), (784, 0.5), (1047, 2)]
+        t = 0
+        for freq, beats in fanfare:
+            layers.append((self.generate_wave(freq, beats*beat*0.9, 0.16, "square"), t))
+            t += beats * beat
+
+        # Harmony (thirds below)
+        harmony = [(392, 0.5), (392, 0.25), (392, 0.25), (523, 0.5), (587, 0.5),
+                   (784, 1.5), (587, 0.5), (784, 2)]
+        t = 0
+        for freq, beats in harmony:
+            layers.append((self.generate_wave(freq, beats*beat*0.9, 0.10, "triangle"), t))
+            t += beats * beat
+
+        # Bass hits
+        bass_hits = [(131, 0), (165, beat*2), (196, beat*4)]
+        for freq, start in bass_hits:
+            layers.append((self.generate_wave(freq, beat*1.5, 0.18, "saw"), start))
+
+        # Cymbal crash
+        layers.append((self.generate_wave(900, beat*2, 0.06, "noise"), 0))
+
+        return self._mix_layers(layers)
+
+    def generate_danger_music(self):
+        """Tense music for when few kernels remain."""
+        bpm = 200
+        beat = 60.0 / bpm
+        layers = []
+
+        # Fast heartbeat bass
+        for i in range(16):
+            t = i * beat
+            layers.append((self.generate_wave(60, beat*0.15, 0.25, "square"), t))
+            layers.append((self.generate_wave(60, beat*0.1, 0.20, "square"), t + beat*0.5))
+
+        # Tense high stabs
+        stab_notes = [440, 466, 440, 466, 523, 466, 440, 392]
+        for i, note in enumerate(stab_notes):
+            layers.append((self.generate_wave(note, beat*0.3, 0.12, "pulse25"), i*beat*2))
+
+        # Alarm-like rising arp
+        for i in range(8):
+            freq = 300 + i * 50
+            layers.append((self.generate_wave(freq, beat*0.15, 0.08, "square"), i*beat*0.5))
+
+        return self._mix_layers(layers)
 
     def play_loop(self, sound):
         channel = sound.play(loops=-1)
@@ -580,12 +687,11 @@ class Kernel:
         pygame.draw.ellipse(shadow_surf, (0, 0, 0, 50), (0, 0, stretch_x*2+6, 8))
         surface.blit(shadow_surf, (x - stretch_x - 3, y + stretch_y + 2 + int(shadow_bounce)))
 
-        # === KERNEL BODY ===
+        # === KERNEL BODY (distinct shapes per type!) ===
         body_color = self.base_color
         if self.dashing:
             body_color = (255, 255, 200)
         if self.hit_flash > 0:
-            # White flash on hit!
             flash_mix = self.hit_flash / 10.0
             body_color = (
                 int(body_color[0] + (255 - body_color[0]) * flash_mix),
@@ -593,25 +699,106 @@ class Kernel:
                 int(body_color[2] + (255 - body_color[2]) * flash_mix)
             )
 
-        # Main body ellipse
-        pygame.draw.ellipse(surface, body_color,
-                          (x - stretch_x, y - stretch_y, stretch_x*2, stretch_y*2))
-        # Inner highlight (specular)
-        highlight = tuple(min(255, c + 60) for c in body_color)
-        hl_x = x - stretch_x + 3
-        hl_y = y - stretch_y + 2
-        pygame.draw.ellipse(surface, highlight,
-                          (hl_x, hl_y, stretch_x*2 - 8, stretch_y*2 - 6))
-        # Tiny white specular dot
-        pygame.draw.circle(surface, (255, 255, 255), (x - s//3, y - s//3), 2)
+        # --- TYPE-SPECIFIC BODY SHAPES ---
+        if self.kernel_type == 0:  # SHIELD — round, chunky, armored look
+            # Main round body
+            pygame.draw.circle(surface, body_color, (x, y), stretch_x)
+            # Armor plate highlight
+            highlight = tuple(min(255, c + 50) for c in body_color)
+            pygame.draw.circle(surface, highlight, (x, y), stretch_x - 3)
+            # Armor lines (like hexagonal plates)
+            darker = tuple(max(0, c - 40) for c in body_color)
+            pygame.draw.arc(surface, darker, (x-s+2, y-s+2, s*2-4, s*2-4), 0, math.pi*0.6, 2)
+            pygame.draw.arc(surface, darker, (x-s+2, y-s+2, s*2-4, s*2-4), math.pi, math.pi*1.6, 2)
+            # Shield emblem (tiny shield icon on body)
+            emblem_y = y + 2
+            pygame.draw.polygon(surface, (200, 230, 255),
+                [(x, emblem_y - 4), (x + 4, emblem_y - 2), (x + 3, emblem_y + 3),
+                 (x, emblem_y + 5), (x - 3, emblem_y + 3), (x - 4, emblem_y - 2)])
+            # Specular
+            pygame.draw.circle(surface, (255, 255, 255), (x - s//3, y - s//3), 2)
 
-        # Kernel texture bumps (deterministic, not random)
-        for i in range(4):
-            bump_angle = i * math.pi / 2 + 0.5
-            bx = x + int(math.cos(bump_angle) * s * 0.4)
-            by = y + int(math.sin(bump_angle) * s * 0.4)
-            darker = tuple(max(0, c - 35) for c in body_color)
-            pygame.draw.circle(surface, darker, (bx, by), 2)
+        elif self.kernel_type == 1:  # HEAL — soft, bean-shaped, green cross marking
+            # Bean body (two overlapping ellipses for organic shape)
+            pygame.draw.ellipse(surface, body_color,
+                (x - stretch_x, y - stretch_y + 1, stretch_x*2, stretch_y*2 - 2))
+            # Upper bump (makes it look like a seed)
+            pygame.draw.ellipse(surface, body_color,
+                (x - stretch_x + 2, y - stretch_y - 2, stretch_x*2 - 4, stretch_y + 4))
+            # Highlight
+            highlight = tuple(min(255, c + 50) for c in body_color)
+            pygame.draw.ellipse(surface, highlight,
+                (x - stretch_x + 4, y - stretch_y + 3, stretch_x*2 - 10, stretch_y*2 - 10))
+            # Green cross emblem
+            cross_y = y + 1
+            pygame.draw.rect(surface, (200, 255, 200), (x - 2, cross_y - 4, 4, 8))
+            pygame.draw.rect(surface, (200, 255, 200), (x - 4, cross_y - 2, 8, 4))
+            # Soft glow
+            pygame.draw.circle(surface, (255, 255, 255), (x - s//4, y - s//3), 2)
+
+        elif self.kernel_type == 2:  # DASH — sleek, pointed, aerodynamic
+            # Teardrop/bullet shape pointing in direction of movement
+            move_angle = self.direction
+            # Elongated body
+            pts = []
+            for i in range(8):
+                a = i * math.pi * 2 / 8
+                # Stretch forward in move direction
+                r = stretch_x * 0.9
+                if abs(a - move_angle) < 0.8 or abs(a - move_angle + math.pi*2) < 0.8:
+                    r = stretch_x * 1.3  # Pointed nose
+                elif abs(a - move_angle - math.pi) < 0.8 or abs(a - move_angle + math.pi) < 0.8:
+                    r = stretch_x * 0.7  # Tapered tail
+                pts.append((x + int(math.cos(a) * r), y + int(math.sin(a) * r)))
+            pygame.draw.polygon(surface, body_color, pts)
+            # Speed stripe
+            highlight = tuple(min(255, c + 60) for c in body_color)
+            stripe_dx = math.cos(move_angle) * s * 0.4
+            stripe_dy = math.sin(move_angle) * s * 0.4
+            pygame.draw.line(surface, highlight,
+                (int(x - stripe_dx), int(y - stripe_dy)),
+                (int(x + stripe_dx), int(y + stripe_dy)), 2)
+            # Lightning bolt emblem
+            bolt_x, bolt_y = x, y + 2
+            pygame.draw.polygon(surface, (255, 255, 150),
+                [(bolt_x-1, bolt_y-5), (bolt_x+3, bolt_y-1), (bolt_x, bolt_y),
+                 (bolt_x+2, bolt_y+5), (bolt_x-3, bolt_y+1), (bolt_x, bolt_y)])
+            # Specular
+            pygame.draw.circle(surface, (255, 255, 255), (x - s//4, y - s//4), 2)
+
+        # === TINY ARMS (animated! wave when idle, pump when moving) ===
+        arm_swing = math.sin(self.anim_frame * 0.12) * 15  # degrees
+        if move_spd > 2:
+            arm_swing = math.sin(self.anim_frame * 0.3) * 25  # faster pump when running
+
+        # Left arm
+        arm_angle_l = math.pi * 0.7 + math.radians(arm_swing)
+        arm_x1 = x + int(math.cos(arm_angle_l) * (stretch_x - 2))
+        arm_y1 = y + int(math.sin(arm_angle_l) * (stretch_y - 2))
+        arm_x2 = arm_x1 + int(math.cos(arm_angle_l + 0.3) * 6)
+        arm_y2 = arm_y1 + int(math.sin(arm_angle_l + 0.3) * 6)
+        pygame.draw.line(surface, tuple(max(0, c - 30) for c in body_color), (arm_x1, arm_y1), (arm_x2, arm_y2), 2)
+        # Tiny hand
+        pygame.draw.circle(surface, tuple(min(255, c + 20) for c in body_color), (arm_x2, arm_y2), 2)
+
+        # Right arm
+        arm_angle_r = math.pi * 0.3 - math.radians(arm_swing)
+        arm_x1 = x + int(math.cos(arm_angle_r) * (stretch_x - 2))
+        arm_y1 = y + int(math.sin(arm_angle_r) * (stretch_y - 2))
+        arm_x2 = arm_x1 + int(math.cos(arm_angle_r - 0.3) * 6)
+        arm_y2 = arm_y1 + int(math.sin(arm_angle_r - 0.3) * 6)
+        pygame.draw.line(surface, tuple(max(0, c - 30) for c in body_color), (arm_x1, arm_y1), (arm_x2, arm_y2), 2)
+        pygame.draw.circle(surface, tuple(min(255, c + 20) for c in body_color), (arm_x2, arm_y2), 2)
+
+        # === TINY FEET (animated waddle) ===
+        foot_bob = math.sin(self.anim_frame * 0.15) * 2
+        foot_color = tuple(max(0, c - 50) for c in body_color)
+        # Left foot
+        pygame.draw.ellipse(surface, foot_color,
+            (x - 6, y + stretch_y - 2 + int(foot_bob), 5, 4))
+        # Right foot
+        pygame.draw.ellipse(surface, foot_color,
+            (x + 1, y + stretch_y - 2 - int(foot_bob), 5, 4))
 
         # === EYES (expressive, looking around) ===
         eye_y = y - 3
@@ -628,24 +815,48 @@ class Kernel:
         pupil_size = 2 if self.hp > 1 else 3
         pygame.draw.circle(surface, (30, 30, 30), (int(x - eye_sep + look_dx), int(eye_y + look_dy)), pupil_size)
         pygame.draw.circle(surface, (30, 30, 30), (int(x + eye_sep + look_dx), int(eye_y + look_dy)), pupil_size)
-        # Eye shine (tiny white dot on pupil)
+        # Eye shine
         pygame.draw.circle(surface, (255, 255, 255), (int(x - eye_sep + look_dx - 1), int(eye_y + look_dy - 1)), 1)
         pygame.draw.circle(surface, (255, 255, 255), (int(x + eye_sep + look_dx - 1), int(eye_y + look_dy - 1)), 1)
 
+        # Type-specific eye flair
+        if self.kernel_type == 0:  # Shield — thick brow ridges
+            pygame.draw.line(surface, tuple(max(0, c-60) for c in body_color),
+                (x - eye_sep - 3, eye_y - 4), (x - eye_sep + 3, eye_y - 3), 2)
+            pygame.draw.line(surface, tuple(max(0, c-60) for c in body_color),
+                (x + eye_sep - 3, eye_y - 3), (x + eye_sep + 3, eye_y - 4), 2)
+        elif self.kernel_type == 2:  # Dash — determined squint
+            if not (self.hp == 1):
+                pygame.draw.line(surface, body_color,
+                    (x - eye_sep - 2, eye_y - 2), (x - eye_sep + 2, eye_y - 3), 1)
+                pygame.draw.line(surface, body_color,
+                    (x + eye_sep - 2, eye_y - 3), (x + eye_sep + 2, eye_y - 2), 1)
+
         # === MOUTH (emotional) ===
         if self.hp == 1:
-            # Scared O mouth with teeth
+            # Scared O mouth
             pygame.draw.ellipse(surface, (50, 50, 50), (x - 4, y + 3, 8, 7))
             pygame.draw.ellipse(surface, (80, 30, 30), (x - 3, y + 4, 6, 5))
         elif self.dashing:
-            # Determined grit
-            pygame.draw.line(surface, (50, 50, 50), (x - 4, y + 5), (x + 4, y + 5), 2)
+            # Determined grit teeth
+            pygame.draw.rect(surface, (50, 50, 50), (x - 4, y + 4, 8, 4))
+            pygame.draw.line(surface, (200, 200, 200), (x - 3, y + 6), (x + 3, y + 6), 1)
         elif self.hit_flash > 0:
-            # Pain expression
-            pygame.draw.arc(surface, (50, 50, 50), (x - 5, y + 2, 10, 8), 0, math.pi, 2)
+            # Pain — wavy mouth
+            for i in range(5):
+                py_off = int(math.sin(i + self.anim_frame * 0.5) * 1.5)
+                pygame.draw.circle(surface, (50, 50, 50), (x - 4 + i*2, y + 5 + py_off), 1)
+        elif self.heal_absorb:
+            # Happy open smile (healing!)
+            pygame.draw.arc(surface, (50, 50, 50), (x - 5, y + 1, 10, 8), math.pi, 2*math.pi, 2)
+            pygame.draw.line(surface, (255, 200, 200), (x - 3, y + 5), (x + 3, y + 5), 1)
         else:
-            # Little smile
+            # Cute smile
             pygame.draw.arc(surface, (50, 50, 50), (x - 4, y + 2, 8, 6), math.pi, 2*math.pi, 1)
+            # Blush cheeks (subtle pink dots)
+            if self.kernel_type == 1:  # Heal type gets blush
+                pygame.draw.circle(surface, (255, 180, 180), (x - 8, y + 2), 2)
+                pygame.draw.circle(surface, (255, 180, 180), (x + 8, y + 2), 2)
 
         # === SHIELD BUBBLE (animated) ===
         if self.shield_active:
@@ -1053,6 +1264,8 @@ class PopcornGame:
             self.current_music = self.music.play_loop(self.music.generate_menu_music())
         elif which == "victory":
             self.current_music = self.music.play_once(self.music.generate_victory_music())
+        elif which == "danger":
+            self.current_music = self.music.play_loop(self.music.generate_danger_music())
 
     def setup_round(self):
         """Set up a new round."""
@@ -1061,6 +1274,7 @@ class PopcornGame:
         self.particles = []
         self.shockwaves = []
         self.kill_feed = []
+        self._danger_music_active = False
 
         # Player kernel
         px = self.arena[0] + random.randint(50, self.arena[2] - 50)
@@ -1307,16 +1521,24 @@ class PopcornGame:
         alive_kernels = [k for k in self.kernels if k.alive]
         player_alive = player and player.alive
 
+        # Switch to danger music when 5 or fewer kernels remain
+        if len(alive_kernels) <= 5 and not getattr(self, '_danger_music_active', False):
+            self._danger_music_active = True
+            self.play_music("danger")
+
         if not player_alive:
             self.state = "game_over"
+            self._danger_music_active = False
             self.play_music("menu")
         elif len(alive_kernels) <= 1:
             # Player is last standing!
             self.rounds_won += 1
             self.state = "round_end"
+            self._danger_music_active = False
             self.play_music("victory")
         elif self.round_timer <= 0:
             # Time's up — whoever has most HP wins
+            self._danger_music_active = False
             if player_alive:
                 self.rounds_won += 1
                 self.state = "round_end"
