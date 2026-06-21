@@ -2314,6 +2314,8 @@ class PopcornGame:
         # Controls hint
         hint = self.font_tiny.render("UP/DOWN to select • ENTER to confirm • ESC to go back", True, (100, 100, 100))
         self.screen.blit(hint, (WIDTH//2 - hint.get_width()//2, HEIGHT - 30))
+
+    def draw_type_select(self):
         self.screen.fill((20, 15, 10))
         title = self.font_large.render("CHOOSE YOUR KERNEL!", True, (255, 230, 100))
         self.screen.blit(title, (WIDTH//2 - title.get_width()//2, 40))
