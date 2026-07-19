@@ -1038,6 +1038,7 @@ class RoundEnemy:
         self.magnetize_active = False
         self.magnetize_timer = 0
         self.nuke_charge = 0  # charging up nuke pulse
+        self.inferno_pending = False
 
     def update(self):
         self.anim_frame += 1
@@ -1095,6 +1096,9 @@ class RoundEnemy:
         # Nuke charge
         if self.nuke_charge > 0:
             self.nuke_charge -= 1
+            if self.nuke_charge <= 0:
+                self.nuke_charge = 0
+                self.inferno_pending = True
 
     def should_fire(self):
         if self.fire_timer >= self.fire_rate:
@@ -1152,7 +1156,8 @@ class RoundEnemy:
         elif self.name == "FIRE":
             # INFERNO — charges up then explodes in massive fire ring
             self.nuke_charge = 60  # 1 second charge-up
-            # After charge, create_projectiles handles the burst (checked in game loop)
+            self.inferno_pending = False
+            # After charge, the game loop releases the burst immediately
 
         elif self.name == "MICROWAVE":
             # MAGNETIZE — pulls all kernels toward microwave for 3 seconds
@@ -1165,6 +1170,18 @@ class RoundEnemy:
                 "color": (100, 255, 100), "alpha": 100
             })
 
+        return projs
+
+    def release_inferno_blast(self):
+        """Release the charged inferno blast as soon as the timer completes."""
+        if self.name != "FIRE" or not self.inferno_pending:
+            return []
+        self.inferno_pending = False
+        projs = []
+        for i in range(16):
+            angle = i * math.pi / 8
+            projs.append(Projectile(self.x, self.y, math.cos(angle), math.sin(angle),
+                        8.0, (255, 50, 0), 12, "FIRE"))
         return projs
 
     def create_projectiles(self, kernels):
@@ -1194,14 +1211,6 @@ class RoundEnemy:
                 projs.append(Projectile(self.x, self.y, math.cos(angle), math.sin(angle),
                             et["proj_speed"], et["proj_color"], et["proj_size"], self.name))
         elif self.name == "FIRE":
-            # Check if inferno is charged
-            if self.nuke_charge == 1:
-                # INFERNO BLAST! 16 projectiles in all directions + fast
-                for i in range(16):
-                    angle = i * math.pi / 8
-                    projs.append(Projectile(self.x, self.y, math.cos(angle), math.sin(angle),
-                                8.0, (255, 50, 0), 12, "FIRE"))
-                # Also normal ring
             # Normal ring of fire
             for i in range(8):
                 angle = i * math.pi / 4 + self.anim_frame * 0.02
@@ -1216,7 +1225,7 @@ class RoundEnemy:
 
         return projs
 
-    def apply_zone_effects(self, kernels):
+    def apply_zone_effects(self, kernels, on_kernel_pop=None):
         """Apply ongoing zone effects to kernels (called each frame)."""
         for kernel in kernels:
             if not kernel.alive:
@@ -1249,10 +1258,19 @@ class RoundEnemy:
                 dist = math.sqrt((kernel.x - ft["x"])**2 + (kernel.y - ft["y"])**2)
                 if dist < ft["radius"] and self.anim_frame % 60 == 0:
                     # Burn damage every second
-                    kernel.take_hit(
+                    popped = kernel.take_hit(
                         (kernel.x - ft["x"]) / max(1, dist),
                         (kernel.y - ft["y"]) / max(1, dist)
                     )
+                    if popped:
+                        if on_kernel_pop:
+                            on_kernel_pop(kernel, self.name)
+                        else:
+                            kernel.alive = False
+                        break
+
+            if not kernel.alive:
+                continue
 
             # MICROWAVE — magnetize pulls kernels toward microwave
             if self.magnetize_active:
@@ -1739,6 +1757,9 @@ class PopcornGame:
         all_enemies = self.enemies if self.enemies else ([self.enemy] if self.enemy else [])
         for enemy in all_enemies:
             enemy.update()
+            inferno_projs = enemy.release_inferno_blast()
+            if inferno_projs:
+                self.projectiles.extend(inferno_projs)
             if enemy.should_fire():
                 new_projs = enemy.create_projectiles(self.kernels)
                 self.projectiles.extend(new_projs)
@@ -1754,7 +1775,7 @@ class PopcornGame:
                     "color": enemy.type["color"]
                 }
             # Apply ongoing zone effects
-            enemy.apply_zone_effects(self.kernels)
+            enemy.apply_zone_effects(self.kernels, self._handle_kernel_pop)
 
         # Update projectiles
         for p in self.projectiles[:]:
@@ -1783,38 +1804,10 @@ class PopcornGame:
                         break
                     popped = kernel.take_hit(p.dx, p.dy)
                     if popped:
-                        kernel.alive = False
-                        self.total_pops += 1
-                        self.screen_shake = 15
-                        self.shake_intensity = 8
-                        # Kill feed entry
-                        self.kill_feed.append({
-                            "name": kernel.name,
-                            "enemy": self.enemy.name if self.enemy else "?",
-                            "timer": 180
-                        })
-                        # Big pop particles (chunks flying out)
-                        for _ in range(16):
-                            angle = random.uniform(0, math.pi * 2)
-                            spd = random.uniform(1.5, 5.0)
-                            self.particles.append({
-                                "x": kernel.x + random.randint(-5, 5),
-                                "y": kernel.y + random.randint(-5, 5),
-                                "dx": math.cos(angle) * spd,
-                                "dy": math.sin(angle) * spd,
-                                "life": 35 + random.randint(0, 15),
-                                "color": (255, 255, random.randint(150, 255)),
-                                "size": random.randint(2, 5)
-                            })
-                        # Shockwave ring
-                        self.shockwaves.append({
-                            "x": kernel.x,
-                            "y": kernel.y,
-                            "radius": 5,
-                            "max_radius": 60,
-                            "color": kernel.base_color,
-                            "alpha": 200
-                        })
+                        self._handle_kernel_pop(
+                            kernel,
+                            p.from_enemy_type or (self.enemy.name if self.enemy else "?")
+                        )
                     else:
                         # Hit but survived — small particles
                         for _ in range(3):
@@ -1893,6 +1886,37 @@ class PopcornGame:
             else:
                 self.state = "game_over"
                 self.play_music("menu")
+
+    def _handle_kernel_pop(self, kernel, enemy_name=None):
+        kernel.alive = False
+        self.total_pops += 1
+        self.screen_shake = 15
+        self.shake_intensity = 8
+        self.kill_feed.append({
+            "name": kernel.name,
+            "enemy": enemy_name or "?",
+            "timer": 180
+        })
+        for _ in range(16):
+            angle = random.uniform(0, math.pi * 2)
+            spd = random.uniform(1.5, 5.0)
+            self.particles.append({
+                "x": kernel.x + random.randint(-5, 5),
+                "y": kernel.y + random.randint(-5, 5),
+                "dx": math.cos(angle) * spd,
+                "dy": math.sin(angle) * spd,
+                "life": 35 + random.randint(0, 15),
+                "color": (255, 255, random.randint(150, 255)),
+                "size": random.randint(2, 5)
+            })
+        self.shockwaves.append({
+            "x": kernel.x,
+            "y": kernel.y,
+            "radius": 5,
+            "max_radius": 60,
+            "color": kernel.base_color,
+            "alpha": 200
+        })
 
     # ---- DRAWING ----
     def draw(self):
